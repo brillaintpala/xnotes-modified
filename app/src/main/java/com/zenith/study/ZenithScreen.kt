@@ -396,8 +396,8 @@ private fun ZenithTrendChart(title: String, values: List<Pair<LocalDate, Int>>, 
                 Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text("$total total", color = AppPalette.TextMuted, style = MaterialTheme.typography.labelSmall)
             }
+            val guideColor = AppPalette.Border
             Canvas(Modifier.fillMaxWidth().height(112.dp)) {
-                val guideColor = AppPalette.Border
                 val bottom = size.height - 2.dp.toPx()
                 for (line in 0..3) {
                     val y = bottom - (bottom * line / 3f)
