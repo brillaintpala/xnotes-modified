@@ -63,6 +63,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
@@ -145,6 +146,10 @@ import com.xnotes.settings.ExplorerSortKey
 import com.xnotes.settings.PinnedFolder
 import com.xnotes.ui.icons.XnotesIcons
 import com.xnotes.feature.hourly.ui.HourlyCalendarScreen
+import com.zenith.study.ZenithDatabase
+import com.zenith.study.ZenithScreen
+import com.zenith.study.ZenithTheme
+import androidx.room.Room
 import com.xnotes.ui.theme.ColorMath
 import com.xnotes.ui.theme.LocalPalette
 import com.xnotes.ui.theme.nested
@@ -157,6 +162,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlin.math.roundToInt
+
+/** Revision reminder requests are handed through the editor composition to Zenith without adding a global route. */
+val LocalZenithRevisionRequest = compositionLocalOf { 0 }
 
 /** Which pane the backstage shows on the right. */
 enum class BackstageView { HOME, ZENITH, PREFERENCES, ABOUT, TRASH, REPO_IMPORT }
@@ -637,19 +645,25 @@ private fun BackstageMain(
     }
 }
 
-private enum class ZenithSection { OVERVIEW, HOURLY_CALENDAR }
+private enum class ZenithSection { STUDY_PLANNER, HOURLY_CALENDAR }
 
-/** Zenith is a section of Backstage; the calendar is one of its own child tabs, not a Backstage destination. */
+/** Zenith's original planner remains the main tab; the Hourly Calendar is an added child tab. */
 @Composable
 private fun ZenithPane() {
-    var section by remember { mutableStateOf(ZenithSection.HOURLY_CALENDAR) }
+    var section by remember { mutableStateOf(ZenithSection.STUDY_PLANNER) }
     val palette = LocalPalette.current
+    val revisionRequest = LocalZenithRevisionRequest.current
+    val context = LocalContext.current
+    val database = remember(context) {
+        Room.databaseBuilder(context.applicationContext, ZenithDatabase::class.java, "zenith-study.db").build()
+    }
+    val ownerScope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            listOf(ZenithSection.OVERVIEW to "Overview", ZenithSection.HOURLY_CALENDAR to "Hourly Calendar").forEach { (item, label) ->
+            listOf(ZenithSection.STUDY_PLANNER to "Study Planner", ZenithSection.HOURLY_CALENDAR to "Hourly Calendar").forEach { (item, label) ->
                 val selected = section == item
                 Text(
                     label,
@@ -663,33 +677,10 @@ private fun ZenithPane() {
             }
         }
         when (section) {
-            ZenithSection.HOURLY_CALENDAR -> HourlyCalendarScreen()
-            ZenithSection.OVERVIEW -> ZenithOverview(onOpenCalendar = { section = ZenithSection.HOURLY_CALENDAR })
-        }
-    }
-}
-
-@Composable
-private fun ZenithOverview(onOpenCalendar: () -> Unit) {
-    val palette = LocalPalette.current
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Text("Zenith", style = MaterialTheme.typography.headlineMedium, color = palette.text.toComposeColor(), fontWeight = FontWeight.Bold)
-        Text("A focused space to plan your study time and see how each day unfolds.", style = MaterialTheme.typography.bodyLarge, color = palette.textDim.toComposeColor())
-        Row(
-            Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(palette.panel.toComposeColor())
-                .clickable(onClick = onOpenCalendar).padding(20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Icon(XnotesIcons.clock, null, tint = palette.accent.toComposeColor(), modifier = Modifier.size(28.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Hourly Calendar", style = MaterialTheme.typography.titleMedium, color = palette.text.toComposeColor(), fontWeight = FontWeight.SemiBold)
-                Text("Log activities by hour, add notes, and review your trends.", style = MaterialTheme.typography.bodyMedium, color = palette.textDim.toComposeColor())
+            ZenithSection.STUDY_PLANNER -> ZenithTheme {
+                ZenithScreen(database.zenithStateDao(), ownerScope, revisionRequest)
             }
-            Icon(XnotesIcons.next, "Open Hourly Calendar", tint = palette.textDim.toComposeColor())
+            ZenithSection.HOURLY_CALENDAR -> HourlyCalendarScreen()
         }
     }
 }

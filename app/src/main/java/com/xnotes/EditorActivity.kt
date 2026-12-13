@@ -159,6 +159,7 @@ class EditorActivity : ComponentActivity() {
     private var editor: Editor? = null
     // A PDF or markdown file handed to us by another app ("Open with" / Share); consumed once the editor is ready.
     private var pendingImport by mutableStateOf<Uri?>(null)
+    private var zenithRevisionRequest by mutableStateOf(0)
     // Whether the editor has composed; the first frame, and with it the system splash, waits for it.
     private var launched = false
 
@@ -173,6 +174,7 @@ class EditorActivity : ComponentActivity() {
         // The intent that started the task comes back whenever Android rebuilds it, from a saved state
         // or from Recents after the process died or the app was updated; it was handled the first time.
         val rebuilt = savedInstanceState != null || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (savedInstanceState == null && intent.getBooleanExtra("openZenithRevision", false)) zenithRevisionRequest++
         if (!rebuilt) pendingImport = importUri(intent)
         // An editor that a destroyed activity left behind may still be saving. This activity's is
         // built once that is done; on a cold start nothing is pending and the content is set at once.
@@ -215,13 +217,16 @@ class EditorActivity : ComponentActivity() {
                 CompositionLocalProvider(com.xnotes.ui.LocalToolbarLook provides ed.toolbarLook, com.xnotes.ui.glass.LocalGlassLook provides ed.glassLook) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         if (ready) {
-                            EditorScreen(
-                                ed,
-                                fullscreen = ed.fullscreen,
-                                onToggleFullscreen = ed::toggleFullscreen,
-                                importUri = pendingImport,
-                                onImportConsumed = { pendingImport = null },
-                            )
+                            CompositionLocalProvider(com.xnotes.ui.LocalZenithRevisionRequest provides zenithRevisionRequest) {
+                                EditorScreen(
+                                    ed,
+                                    fullscreen = ed.fullscreen,
+                                    onToggleFullscreen = ed::toggleFullscreen,
+                                    importUri = pendingImport,
+                                    onImportConsumed = { pendingImport = null },
+                                    openZenithRevisionRequest = zenithRevisionRequest,
+                                )
+                            }
                             SideEffect { launched = true }
                         }
                         if (glitch) {
@@ -282,6 +287,7 @@ class EditorActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.getBooleanExtra("openZenithRevision", false)) zenithRevisionRequest++
         importUri(intent)?.let { pendingImport = it }
     }
 
@@ -378,6 +384,7 @@ private fun EditorScreen(
     onToggleFullscreen: () -> Unit,
     importUri: Uri? = null,
     onImportConsumed: () -> Unit = {},
+    openZenithRevisionRequest: Int = 0,
 ) {
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
@@ -396,7 +403,10 @@ private fun EditorScreen(
     }
     // Backstage is the root of the stack; the editor is pushed on top only when a note is open
     // (editor.noteOpen). Every launch starts on backstage.
-    var backstageView by remember { mutableStateOf(com.xnotes.ui.BackstageView.HOME) }
+    var backstageView by remember { mutableStateOf(if (openZenithRevisionRequest > 0) com.xnotes.ui.BackstageView.ZENITH else com.xnotes.ui.BackstageView.HOME) }
+    LaunchedEffect(openZenithRevisionRequest) {
+        if (openZenithRevisionRequest > 0) backstageView = com.xnotes.ui.BackstageView.ZENITH
+    }
     var showShareChooser by remember { mutableStateOf(false) }
     var guardAction by remember { mutableStateOf<GuardRequest?>(null) }
     var pendingAfterSave by remember { mutableStateOf<(() -> Unit)?>(null) }
