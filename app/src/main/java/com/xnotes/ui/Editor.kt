@@ -1471,6 +1471,13 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         cm.setPrimaryClip(android.content.ClipData.newPlainText(appContext.getString(R.string.copy), menu.markup.text))
     }
 
+    fun askAiMarkupText() {
+        val menu = markupMenu ?: return
+        markupMenu = null
+        val clean = menu.markup.text.trim()
+        if (clean.isNotEmpty()) onAskAiText?.invoke(clean)
+    }
+
     fun openMarkupLink() {
         val open = markupMenu?.openLink ?: return
         markupMenu = null
@@ -10406,6 +10413,14 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
     fun flowCut() = flowCopySelection(cut = true)
 
     fun flowCopy() = flowCopySelection(cut = false)
+
+    fun flowAskAi() {
+        val sel = flowText.selection.normalized()
+        if (sel.collapsed) return
+        val flow = liveFlow
+        val text = CellIndex(flow.paragraphs).textOf(flow.paragraphs, sel).trim()
+        if (text.isNotEmpty()) onAskAiText?.invoke(text)
+    }
 
     fun flowDeleteSelection() {
         val sel = flowText.selection.normalized()

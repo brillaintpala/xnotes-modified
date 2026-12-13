@@ -12,39 +12,229 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** OpenAI-compatible client for NVIDIA NIM (https://build.nvidia.com) free tier. */
+/**
+ * Lightweight client for NVIDIA NIM OpenAI-compatible API (https://build.nvidia.com).
+ * Supports text chat, vision (base64 JPEG), and auto-updating live model catalog.
+ */
 object NvidiaAiClient {
-    private const val ENDPOINT = "https://integrate.api.nvidia.com/v1/chat/completions"
     private const val PREFS = "notepad_nvidia_ai"
     private const val KEY_API = "api_key"
-    private const val KEY_MODEL = "text_model"
+    private const val KEY_MODEL = "model"
     private const val KEY_VISION_MODEL = "vision_model"
+    private const val KEY_CACHED_TEXT_MODELS = "cached_text_models"
+    private const val KEY_CACHED_VISION_MODELS = "cached_vision_models"
+    private const val KEY_MODELS_UPDATED_AT = "models_updated_at"
 
-    const val DEFAULT_TEXT_MODEL = "meta/llama-3.3-70b-instruct"
-    const val DEFAULT_VISION_MODEL = "meta/llama-3.2-90b-vision-instruct"
+    private const val CHAT_ENDPOINT = "https://integrate.api.nvidia.com/v1/chat/completions"
+    private const val MODELS_ENDPOINT = "https://integrate.api.nvidia.com/v1/models"
+    private const val CACHE_TTL_MS = 12L * 60L * 60L * 1000L // 12 hours
+
+    const val DEFAULT_TEXT_MODEL = "meta/llama-4-maverick-17b-128e-instruct"
+    const val DEFAULT_VISION_MODEL = "meta/llama-4-maverick-17b-128e-instruct"
+
+    /** Modern, non-EOL fallback list used only before the first live fetch succeeds. */
+    val FALLBACK_TEXT_MODELS: List<String> = listOf(
+        "meta/llama-4-maverick-17b-128e-instruct",
+        "meta/llama-4-scout-17b-16e-instruct",
+        "deepseek-ai/deepseek-v3.2",
+        "deepseek-ai/deepseek-r1",
+        "qwen/qwen3-235b-a22b",
+        "nvidia/llama-3.3-nemotron-super-49b-v1",
+        "meta/llama-3.3-70b-instruct",
+    )
+
+    val FALLBACK_VISION_MODELS: List<String> = listOf(
+        "meta/llama-4-maverick-17b-128e-instruct",
+        "meta/llama-4-scout-17b-16e-instruct",
+        "google/gemma-3-27b-it",
+        "qwen/qwen2.5-vl-72b-instruct",
+        "meta/llama-3.2-90b-vision-instruct",
+    )
+
+    private const val SYSTEM_PROMPT =
+        "You are a concise, accurate study and homework assistant inside a note-taking app. " +
+            "Solve math, physics, chemistry, and general questions step-by-step with clear final answers. " +
+            "Keep formatting clean plain text that reads well on a tablet."
 
     fun getApiKey(context: Context): String =
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_API, "")?.trim().orEmpty()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_API, "").orEmpty().trim()
 
     fun setApiKey(context: Context, key: String) {
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY_API, key.trim()).apply()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_API, key.trim())
+            .apply()
     }
 
-    fun getTextModel(context: Context): String =
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_MODEL, DEFAULT_TEXT_MODEL)?.ifBlank { DEFAULT_TEXT_MODEL } ?: DEFAULT_TEXT_MODEL
+    fun getModel(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_MODEL, DEFAULT_TEXT_MODEL)
+            .orEmpty()
+            .ifBlank { DEFAULT_TEXT_MODEL }
 
-    fun setTextModel(context: Context, model: String) {
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY_MODEL, model.trim().ifEmpty { DEFAULT_TEXT_MODEL }).apply()
+    fun setModel(context: Context, model: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_MODEL, model.trim().ifBlank { DEFAULT_TEXT_MODEL })
+            .apply()
     }
 
     fun getVisionModel(context: Context): String =
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_VISION_MODEL, DEFAULT_VISION_MODEL)?.ifBlank { DEFAULT_VISION_MODEL } ?: DEFAULT_VISION_MODEL
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_VISION_MODEL, DEFAULT_VISION_MODEL)
+            .orEmpty()
+            .ifBlank { DEFAULT_VISION_MODEL }
 
+    fun setVisionModel(context: Context, model: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_VISION_MODEL, model.trim().ifBlank { DEFAULT_VISION_MODEL })
+            .apply()
+    }
+
+    fun getCachedTextModels(context: Context): List<String> {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_CACHED_TEXT_MODELS, "").orEmpty()
+        val list = raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        return if (list.isNotEmpty()) list else FALLBACK_TEXT_MODELS
+    }
+
+    fun getCachedVisionModels(context: Context): List<String> {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_CACHED_VISION_MODELS, "").orEmpty()
+        val list = raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+        return if (list.isNotEmpty()) list else FALLBACK_VISION_MODELS
+    }
+
+    fun isModelCacheStale(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val updatedAt = prefs.getLong(KEY_MODELS_UPDATED_AT, 0L)
+        val hasCache = !prefs.getString(KEY_CACHED_TEXT_MODELS, "").isNullOrBlank()
+        return !hasCache || (System.currentTimeMillis() - updatedAt) > CACHE_TTL_MS
+    }
+
+    /**
+     * Fetches the live NVIDIA NIM model catalog from `/v1/models`, filters out non-chat and
+     * old/EOL models, sorts newest flagship models first, and caches the result locally.
+     */
+    suspend fun refreshModels(context: Context): Pair<List<String>, List<String>> = withContext(Dispatchers.IO) {
+        val apiKey = getApiKey(context)
+        val conn = (URL(MODELS_ENDPOINT).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            setRequestProperty("Accept", "application/json")
+            if (apiKey.isNotEmpty()) {
+                setRequestProperty("Authorization", "Bearer $apiKey")
+            }
+        }
+        try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw IOException("Could not fetch models (HTTP $code)")
+            }
+            val data = JSONObject(body).optJSONArray("data") ?: JSONArray()
+            val allIds = ArrayList<String>(data.length())
+            for (i in 0 until data.length()) {
+                val id = data.optJSONObject(i)?.optString("id")?.trim().orEmpty()
+                if (id.isNotEmpty()) allIds.add(id)
+            }
+
+            val filtered = allIds
+                .distinct()
+                .filter { isActiveChatModel(it) }
+                .sortedWith(compareBy<String>({ modelPriority(it) }, { it.lowercase() }))
+
+            val vision = filtered.filter { isVisionModel(it) }
+            val textModels = if (filtered.isNotEmpty()) filtered else FALLBACK_TEXT_MODELS
+            val visionModels = if (vision.isNotEmpty()) vision else FALLBACK_VISION_MODELS
+
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString(KEY_CACHED_TEXT_MODELS, textModels.joinToString("\n"))
+                .putString(KEY_CACHED_VISION_MODELS, visionModels.joinToString("\n"))
+                .putLong(KEY_MODELS_UPDATED_AT, System.currentTimeMillis())
+                .apply()
+
+            // If currently selected model was removed/EOL, auto-switch to the top active model
+            val curText = getModel(context)
+            if (curText !in textModels && textModels.isNotEmpty()) {
+                setModel(context, textModels.first())
+            }
+            val curVision = getVisionModel(context)
+            if (curVision !in visionModels && visionModels.isNotEmpty()) {
+                setVisionModel(context, visionModels.first())
+            }
+
+            textModels to visionModels
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun isActiveChatModel(id: String): Boolean {
+        val s = id.lowercase()
+        // Exclude non-chat / utility / media / guard / embedding / rerank models
+        val nonChat = listOf(
+            "embed", "rerank", "guard", "reward", "shield", "safety",
+            "whisper", "parakeet", "canary", "tts", "asr", "audio", "speech", "riva",
+            "flux", "sdxl", "stable-diffusion", "sd3", "cosmos", "trellis", "edify", "imagen",
+            "parse", "ocr", "bge-", "e5-", "nvclip", "clip", "deplot", "paligemma", "kosmos",
+            "fuyu", "neva", "vila", "gliner", "retriever", "qa-mistral", "starcode",
+        )
+        if (nonChat.any { s.contains(it) }) return false
+
+        // Exclude old / end-of-life model generations
+        val eol = listOf(
+            "llama2", "llama-2", "llama3-8b", "llama3-70b", "llama-3-8b", "llama-3-70b",
+            "llama-3.1-8b", "llama-3.1-70b", "codellama",
+            "mistral-7b", "mixtral-8x7b", "mixtral-8x22b",
+            "gemma-2b", "gemma-7b", "gemma-2-", "codegemma",
+            "phi-2", "phi-3-mini", "phi-3-small", "phi-3-medium",
+            "qwen2-", "qwen1", "yi-", "solar-", "arctic", "dbrx", "jamba-1.5-mini",
+            "nemotron-4-", "nemotron-mini", "granite-3.0", "granite-20b", "granite-8b",
+        )
+        if (eol.any { s.contains(it) }) return false
+
+        return true
+    }
+
+    private fun isVisionModel(id: String): Boolean {
+        val s = id.lowercase()
+        return s.contains("vision") ||
+            s.contains("-vl") ||
+            s.contains("vl-") ||
+            s.contains("vlm") ||
+            s.contains("multimodal") ||
+            s.contains("llama-4") ||
+            s.contains("gemma-3") ||
+            s.contains("pixtral") ||
+            s.contains("kimi-k2.5") ||
+            s.contains("mistral-small-3.1")
+    }
+
+    private fun modelPriority(id: String): Int {
+        val s = id.lowercase()
+        return when {
+            s.contains("llama-4-maverick") -> 0
+            s.contains("llama-4-scout") -> 1
+            s.contains("deepseek-v3.2") || s.contains("deepseek-v3.1") -> 2
+            s.contains("deepseek-r1") -> 3
+            s.contains("qwen3") -> 4
+            s.contains("kimi") -> 5
+            s.contains("gpt-oss") -> 6
+            s.contains("nemotron-super") || s.contains("nemotron-ultra") -> 7
+            s.contains("gemma-3-27b") -> 8
+            s.contains("llama-3.3-70b") -> 9
+            s.contains("qwen2.5-vl") || s.contains("qwen2.5-72b") -> 10
+            s.contains("mistral-large") -> 11
+            else -> 20
+        }
+    }
+
+    /**
+     * Sends a multi-turn conversation (and optional cropped image on the latest user turn)
+     * to NVIDIA NIM and returns the assistant reply text.
+     */
     suspend fun chat(
         context: Context,
         history: List<AiMessage>,
@@ -52,24 +242,19 @@ object NvidiaAiClient {
     ): String = withContext(Dispatchers.IO) {
         val apiKey = getApiKey(context)
         if (apiKey.isEmpty()) {
-            throw IOException("Missing NVIDIA API key. Tap the key/settings icon above to paste your free nvapi-… key from build.nvidia.com.")
+            throw IOException("Missing NVIDIA API key. Tap Settings (sliders icon) and paste your free nvapi-... key from build.nvidia.com.")
         }
 
-        val useVision = image != null
-        val model = if (useVision) getVisionModel(context) else getTextModel(context)
+        val model = if (image != null) getVisionModel(context) else getModel(context)
 
-        val msgs = JSONArray().apply {
-            put(
-                JSONObject()
-                    .put("role", "system")
-                    .put("content", "You are a concise, accurate study tutor helping with JEE, NEET, KEAM, physics, chemistry, maths, and general notes. Give clear step-by-step solutions.")
-            )
+        val messages = JSONArray().apply {
+            put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
             history.forEachIndexed { idx, m ->
                 val isLastUser = m.isUser && idx == history.lastIndex
                 if (isLastUser && image != null) {
                     val b64 = bitmapToBase64Jpeg(image)
                     val contentArr = JSONArray()
-                        .put(JSONObject().put("type", "text").put("text", m.text.ifBlank { "Solve this question step by step." }))
+                        .put(JSONObject().put("type", "text").put("text", m.text.ifBlank { "Solve or explain what is shown in this image." }))
                         .put(
                             JSONObject()
                                 .put("type", "image_url")
@@ -84,14 +269,15 @@ object NvidiaAiClient {
 
         val payload = JSONObject()
             .put("model", model)
-            .put("messages", msgs)
+            .put("messages", messages)
             .put("temperature", 0.3)
-            .put("max_tokens", 1536)
+            .put("max_tokens", 2048)
+            .put("stream", false)
 
-        val conn = (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
+        val conn = (URL(CHAT_ENDPOINT).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 20_000
-            readTimeout = 60_000
+            readTimeout = 90_000
             doOutput = true
             setRequestProperty("Authorization", "Bearer $apiKey")
             setRequestProperty("Content-Type", "application/json")
@@ -103,21 +289,25 @@ object NvidiaAiClient {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+
             if (code !in 200..299) {
                 val errMsg = runCatching {
                     val o = JSONObject(body)
-                    o.optJSONObject("error")?.optString("message") ?: o.optString("detail") ?: o.optString("title")
+                    o.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+                        ?: o.optString("detail").takeIf { it.isNotBlank() }
+                        ?: o.optString("title").takeIf { it.isNotBlank() }
                 }.getOrNull().orEmpty()
                 val hint = when (code) {
-                    401 -> "Invalid NVIDIA API key. Check your nvapi-… key in settings."
-                    403 -> "Access denied for model '$model'."
-                    429 -> "Rate limit reached. Wait a few seconds and try again."
-                    else -> errMsg.ifEmpty { "NVIDIA API error (HTTP $code)" }
+                    401 -> "Invalid NVIDIA API key. Check your nvapi-... key in Settings."
+                    404 -> "Model '$model' is unavailable. Pick another model from the dropdown."
+                    429 -> "Rate limit reached on NVIDIA free tier. Wait a moment and retry."
+                    else -> errMsg.ifBlank { "HTTP $code from NVIDIA AI" }
                 }
                 throw IOException(hint)
             }
-            val json = JSONObject(body)
-            val choices = json.optJSONArray("choices")
+
+            val root = JSONObject(body)
+            val choices = root.optJSONArray("choices")
             val content = choices?.optJSONObject(0)?.optJSONObject("message")?.optString("content")?.trim().orEmpty()
             if (content.isEmpty()) throw IOException("Empty response from NVIDIA AI.")
             content
@@ -130,12 +320,17 @@ object NvidiaAiClient {
         val maxDim = 1280
         val scaled = if (bmp.width > maxDim || bmp.height > maxDim) {
             val scale = maxDim.toFloat() / maxOf(bmp.width, bmp.height).toFloat()
-            Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt().coerceAtLeast(1), (bmp.height * scale).toInt().coerceAtLeast(1), true)
+            Bitmap.createScaledBitmap(
+                bmp,
+                (bmp.width * scale).toInt().coerceAtLeast(1),
+                (bmp.height * scale).toInt().coerceAtLeast(1),
+                true,
+            )
         } else {
             bmp
         }
         val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
+        scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 }
