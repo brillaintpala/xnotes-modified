@@ -14,7 +14,7 @@ import java.net.URL
 
 /**
  * Lightweight client for NVIDIA NIM OpenAI-compatible API (https://build.nvidia.com).
- * Supports text chat, vision (base64 JPEG), and auto-updating live model catalog.
+ * Supports text chat, vision (base64 JPEG), capability detection, and live auto-updating models.
  */
 object NvidiaAiClient {
     private const val PREFS = "notepad_nvidia_ai"
@@ -27,34 +27,54 @@ object NvidiaAiClient {
 
     private const val CHAT_ENDPOINT = "https://integrate.api.nvidia.com/v1/chat/completions"
     private const val MODELS_ENDPOINT = "https://integrate.api.nvidia.com/v1/models"
-    private const val CACHE_TTL_MS = 12L * 60L * 60L * 1000L // 12 hours
+    private const val CACHE_TTL_MS = 30L * 60L * 1000L // 30 minutes live auto-refresh
 
     const val DEFAULT_TEXT_MODEL = "meta/llama-4-maverick-17b-128e-instruct"
     const val DEFAULT_VISION_MODEL = "meta/llama-4-maverick-17b-128e-instruct"
 
-    /** Modern, non-EOL fallback list used only before the first live fetch succeeds. */
+    /** Current non-EOL NVIDIA NIM flagship text & multimodal models (fallback before first live fetch). */
     val FALLBACK_TEXT_MODELS: List<String> = listOf(
         "meta/llama-4-maverick-17b-128e-instruct",
         "meta/llama-4-scout-17b-16e-instruct",
         "deepseek-ai/deepseek-v3.2",
+        "deepseek-ai/deepseek-v3.1",
         "deepseek-ai/deepseek-r1",
         "qwen/qwen3-235b-a22b",
+        "qwen/qwen3-32b",
+        "moonshotai/kimi-k2.5",
+        "moonshotai/kimi-k2-instruct",
+        "nvidia/llama-3.1-nemotron-ultra-253b-v1",
         "nvidia/llama-3.3-nemotron-super-49b-v1",
+        "google/gemma-3-27b-it",
+        "google/gemma-3-12b-it",
+        "mistralai/mistral-large-2-instruct",
+        "mistralai/mistral-small-3.1-24b-instruct-2503",
+        "microsoft/phi-4-multimodal-instruct",
+        "qwen/qwen2.5-vl-72b-instruct",
+        "qwen/qwen2.5-72b-instruct",
         "meta/llama-3.3-70b-instruct",
+        "meta/llama-3.2-90b-vision-instruct",
     )
 
     val FALLBACK_VISION_MODELS: List<String> = listOf(
         "meta/llama-4-maverick-17b-128e-instruct",
         "meta/llama-4-scout-17b-16e-instruct",
+        "moonshotai/kimi-k2.5",
         "google/gemma-3-27b-it",
+        "google/gemma-3-12b-it",
         "qwen/qwen2.5-vl-72b-instruct",
+        "microsoft/phi-4-multimodal-instruct",
+        "mistralai/mistral-small-3.1-24b-instruct-2503",
+        "mistralai/pixtral-12b-2409",
         "meta/llama-3.2-90b-vision-instruct",
+        "meta/llama-3.2-11b-vision-instruct",
     )
 
     private const val SYSTEM_PROMPT =
         "You are a concise, accurate study and homework assistant inside a note-taking app. " +
             "Solve math, physics, chemistry, and general questions step-by-step with clear final answers. " +
-            "Keep formatting clean plain text that reads well on a tablet."
+            "Format math equations with LaTeX (\$...\$ inline or \$\$...\$\$ display), use Markdown tables " +
+            "when comparing values, and use fenced code blocks for code."
 
     fun getApiKey(context: Context): String =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_API, "").orEmpty().trim()
@@ -155,7 +175,7 @@ object NvidiaAiClient {
                 .putLong(KEY_MODELS_UPDATED_AT, System.currentTimeMillis())
                 .apply()
 
-            // If currently selected model was removed/EOL, auto-switch to the top active model
+            // Auto-switch if current model was removed/EOL
             val curText = getModel(context)
             if (curText !in textModels && textModels.isNotEmpty()) {
                 setModel(context, textModels.first())
@@ -171,9 +191,22 @@ object NvidiaAiClient {
         }
     }
 
+    fun isVisionModel(id: String): Boolean {
+        val s = id.lowercase()
+        return s.contains("vision") ||
+            s.contains("-vl") ||
+            s.contains("vl-") ||
+            s.contains("vlm") ||
+            s.contains("multimodal") ||
+            s.contains("llama-4") ||
+            s.contains("gemma-3") ||
+            s.contains("pixtral") ||
+            s.contains("kimi-k2.5") ||
+            s.contains("mistral-small-3.1")
+    }
+
     private fun isActiveChatModel(id: String): Boolean {
         val s = id.lowercase()
-        // Exclude non-chat / utility / media / guard / embedding / rerank models
         val nonChat = listOf(
             "embed", "rerank", "guard", "reward", "shield", "safety",
             "whisper", "parakeet", "canary", "tts", "asr", "audio", "speech", "riva",
@@ -183,7 +216,6 @@ object NvidiaAiClient {
         )
         if (nonChat.any { s.contains(it) }) return false
 
-        // Exclude old / end-of-life model generations
         val eol = listOf(
             "llama2", "llama-2", "llama3-8b", "llama3-70b", "llama-3-8b", "llama-3-70b",
             "llama-3.1-8b", "llama-3.1-70b", "codellama",
@@ -198,20 +230,6 @@ object NvidiaAiClient {
         return true
     }
 
-    private fun isVisionModel(id: String): Boolean {
-        val s = id.lowercase()
-        return s.contains("vision") ||
-            s.contains("-vl") ||
-            s.contains("vl-") ||
-            s.contains("vlm") ||
-            s.contains("multimodal") ||
-            s.contains("llama-4") ||
-            s.contains("gemma-3") ||
-            s.contains("pixtral") ||
-            s.contains("kimi-k2.5") ||
-            s.contains("mistral-small-3.1")
-    }
-
     private fun modelPriority(id: String): Int {
         val s = id.lowercase()
         return when {
@@ -220,19 +238,22 @@ object NvidiaAiClient {
             s.contains("deepseek-v3.2") || s.contains("deepseek-v3.1") -> 2
             s.contains("deepseek-r1") -> 3
             s.contains("qwen3") -> 4
-            s.contains("kimi") -> 5
-            s.contains("gpt-oss") -> 6
-            s.contains("nemotron-super") || s.contains("nemotron-ultra") -> 7
-            s.contains("gemma-3-27b") -> 8
-            s.contains("llama-3.3-70b") -> 9
-            s.contains("qwen2.5-vl") || s.contains("qwen2.5-72b") -> 10
-            s.contains("mistral-large") -> 11
+            s.contains("kimi-k2.5") -> 5
+            s.contains("kimi") -> 6
+            s.contains("gpt-oss") -> 7
+            s.contains("nemotron-ultra") || s.contains("nemotron-super") -> 8
+            s.contains("gemma-3-27b") -> 9
+            s.contains("gemma-3") -> 10
+            s.contains("phi-4-multimodal") -> 11
+            s.contains("qwen2.5-vl") -> 12
+            s.contains("llama-3.3-70b") -> 13
+            s.contains("mistral-large") || s.contains("pixtral") -> 14
             else -> 20
         }
     }
 
     /**
-     * Sends a multi-turn conversation (and optional cropped image on the latest user turn)
+     * Sends a multi-turn conversation (and optional image on the latest user turn)
      * to NVIDIA NIM and returns the assistant reply text.
      */
     suspend fun chat(
@@ -245,7 +266,12 @@ object NvidiaAiClient {
             throw IOException("Missing NVIDIA API key. Tap Settings (sliders icon) and paste your free nvapi-... key from build.nvidia.com.")
         }
 
-        val model = if (image != null) getVisionModel(context) else getModel(context)
+        val currentModel = getModel(context)
+        val model = if (image != null) {
+            if (isVisionModel(currentModel)) currentModel else getVisionModel(context)
+        } else {
+            currentModel
+        }
 
         val messages = JSONArray().apply {
             put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))

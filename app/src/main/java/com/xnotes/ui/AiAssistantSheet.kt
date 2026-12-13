@@ -1,10 +1,17 @@
 package com.xnotes.ui
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.speech.RecognizerIntent
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,8 +55,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -70,7 +80,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-/** Incoming request to ask NVIDIA AI from PDF text selection or cropped canvas frame. */
+/** Incoming request to ask NVIDIA AI from text selection or cropped canvas frame. */
 data class AiRequest(
     val id: String = UUID.randomUUID().toString(),
     val text: String? = null,
@@ -81,9 +91,10 @@ private enum class AiSheetView { CHAT, HISTORY, SETTINGS }
 
 /**
  * Floating NVIDIA AI assistant sheet:
- * - Uses free NVIDIA NIM API (build.nvidia.com) with live auto-updating model dropdown
- * - Supports text questions, cropped question images (vision), multi-turn follow-ups,
- *   1-tap copy, saved chat history, and in-sheet API key / model settings.
+ * - Live auto-updating model dropdown (non-EOL flagship text & vision models)
+ * - Capability-aware UI: Image & In-App Camera un-gray for Vision models and gray out for text-only models
+ * - Voice input (Speech-to-Text), Gallery Image + In-App Camera + Crop, Rich Math/Tables/Code rendering
+ * - Saved resumable chat history and in-sheet API key / model settings
  */
 @Composable
 fun AiAssistantSheet(
@@ -121,6 +132,11 @@ fun AiAssistantSheet(
     var loading by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
+    // Attached image + in-app camera / crop state
+    var pendingImage by remember { mutableStateOf<Bitmap?>(null) }
+    var showCamera by remember { mutableStateOf(false) }
+    var cropTarget by remember { mutableStateOf<Bitmap?>(null) }
+
     // Live auto-updating model lists
     var textModels by remember { mutableStateOf(NvidiaAiClient.getCachedTextModels(context)) }
     var visionModels by remember { mutableStateOf(NvidiaAiClient.getCachedVisionModels(context)) }
@@ -129,16 +145,42 @@ fun AiAssistantSheet(
     var refreshingModels by remember { mutableStateOf(false) }
     var modelRefreshNote by remember { mutableStateOf<String?>(null) }
 
+    // Capability check for the currently selected model
+    val supportsVision = remember(selectedTextModel) { NvidiaAiClient.isVisionModel(selectedTextModel) }
+
     // Settings state
     var apiKeyDraft by remember { mutableStateOf(NvidiaAiClient.getApiKey(context)) }
     var showKey by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
 
+    // Gallery image picker
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream)
+                }
+            }.getOrNull()?.let { bmp ->
+                pendingImage = bmp
+            }
+        }
+    }
+
+    // Voice input (Android built-in SpeechRecognizer intent)
+    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
+            if (!spoken.isNullOrEmpty()) {
+                inputText = if (inputText.isBlank()) spoken else "$inputText $spoken"
+            }
+        }
+    }
+
     fun doRefreshModels(silent: Boolean = false) {
         if (refreshingModels) return
         refreshingModels = true
-        if (!silent) modelRefreshNote = "Updating models from NVIDIA..."
+        if (!silent) modelRefreshNote = "Updating models live from NVIDIA..."
         scope.launch {
             try {
                 val (tModels, vModels) = NvidiaAiClient.refreshModels(context)
@@ -146,7 +188,7 @@ fun AiAssistantSheet(
                 visionModels = vModels
                 selectedTextModel = NvidiaAiClient.getModel(context)
                 selectedVisionModel = NvidiaAiClient.getVisionModel(context)
-                modelRefreshNote = "Updated · ${tModels.size} active models"
+                modelRefreshNote = "Live · ${tModels.size} active models (${vModels.size} vision)"
             } catch (e: Exception) {
                 if (!silent) {
                     modelRefreshNote = e.message ?: "Could not refresh models"
@@ -157,7 +199,7 @@ fun AiAssistantSheet(
         }
     }
 
-    // Auto-update model list in background if cache is empty or older than 12 hours
+    // Live auto-refresh whenever cache is stale (30 min TTL)
     LaunchedEffect(Unit) {
         if (NvidiaAiClient.isModelCacheStale(context)) {
             doRefreshModels(silent = true)
@@ -201,7 +243,7 @@ fun AiAssistantSheet(
         }
     }
 
-    // Start a fresh session whenever a new request arrives
+    // Start a fresh session whenever a new external request arrives
     LaunchedEffect(request?.id) {
         if (request == null) return@LaunchedEffect
         activeSessionId = UUID.randomUUID().toString()
@@ -211,7 +253,7 @@ fun AiAssistantSheet(
             else -> return@LaunchedEffect
         }
         activeTitle = if (request.image != null) "Cropped Question" else promptText.take(60)
-        val initial = listOf(AiMessage(isUser = true, text = promptText))
+        val initial = listOf(AiMessage(isUser = true, text = promptText, hasImage = request.image != null))
         messages = initial
         persistCurrent(initial, activeTitle)
         view = AiSheetView.CHAT
@@ -224,135 +266,251 @@ fun AiAssistantSheet(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(palette.materialColors.scrim.withAlpha(110).toComposeColor())
-            .clickable(onClick = onDismiss),
-        contentAlignment = Alignment.CenterEnd,
-    ) {
-        Column(
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
             modifier = Modifier
-                .fillMaxHeight()
-                .fillMaxWidth(0.56f)
-                .padding(14.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(bg)
-                .border(1.dp, borderColor, RoundedCornerShape(16.dp))
-                .clickable(enabled = false) {}
-                .padding(14.dp),
+                .fillMaxSize()
+                .background(palette.materialColors.scrim.withAlpha(110).toComposeColor())
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.CenterEnd,
         ) {
-            // Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+            Column(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(0.58f)
+                    .padding(14.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(bg)
+                    .border(1.dp, borderColor, RoundedCornerShape(16.dp))
+                    .clickable(enabled = false) {}
+                    .padding(14.dp),
             ) {
+                // Header
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Icon(
-                        XnotesIcons.aiSparkle,
-                        contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = when (view) {
-                            AiSheetView.HISTORY -> "AI Chat History"
-                            AiSheetView.SETTINGS -> "NVIDIA AI Settings"
-                            AiSheetView.CHAT -> "NVIDIA AI"
-                        },
-                        color = textColor,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                IconButton(onClick = { view = if (view == AiSheetView.SETTINGS) AiSheetView.CHAT else AiSheetView.SETTINGS }) {
-                    Icon(
-                        XnotesIcons.sliders,
-                        contentDescription = "AI Settings",
-                        tint = if (view == AiSheetView.SETTINGS) accent else textColor,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                IconButton(onClick = { view = if (view == AiSheetView.HISTORY) AiSheetView.CHAT else AiSheetView.HISTORY }) {
-                    Icon(
-                        XnotesIcons.clock,
-                        contentDescription = "AI History",
-                        tint = if (view == AiSheetView.HISTORY) accent else textColor,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                IconButton(onClick = onDismiss) {
-                    Icon(XnotesIcons.close, contentDescription = "Close", tint = textColor, modifier = Modifier.size(20.dp))
-                }
-            }
-
-            Spacer(Modifier.height(8.dp))
-
-            when (view) {
-                AiSheetView.SETTINGS -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f),
                     ) {
+                        Icon(
+                            XnotesIcons.aiSparkle,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "Paste your free NVIDIA API key from build.nvidia.com (starts with nvapi-). Stored locally on this device only.",
-                            color = mutedColor,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                        )
-                        OutlinedTextField(
-                            value = apiKeyDraft,
-                            onValueChange = { apiKeyDraft = it },
-                            label = { Text("NVIDIA API Key (nvapi-...)") },
-                            singleLine = true,
-                            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                            trailingIcon = {
-                                IconButton(onClick = { showKey = !showKey }) {
-                                    Icon(XnotesIcons.eye, contentDescription = "Toggle visibility", tint = mutedColor, modifier = Modifier.size(18.dp))
-                                }
+                            text = when (view) {
+                                AiSheetView.HISTORY -> "AI Chat History"
+                                AiSheetView.SETTINGS -> "NVIDIA AI Settings"
+                                AiSheetView.CHAT -> "NVIDIA AI"
                             },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = textColor,
-                                unfocusedTextColor = textColor,
-                                focusedBorderColor = accent,
-                                unfocusedBorderColor = borderColor,
-                                focusedLabelColor = accent,
-                                unfocusedLabelColor = mutedColor,
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
+                            color = textColor,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                    }
 
-                        // Auto-updating Text Model Dropdown
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                    IconButton(onClick = { view = if (view == AiSheetView.SETTINGS) AiSheetView.CHAT else AiSheetView.SETTINGS }) {
+                        Icon(
+                            XnotesIcons.sliders,
+                            contentDescription = "AI Settings",
+                            tint = if (view == AiSheetView.SETTINGS) accent else textColor,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    IconButton(onClick = { view = if (view == AiSheetView.HISTORY) AiSheetView.CHAT else AiSheetView.HISTORY }) {
+                        Icon(
+                            XnotesIcons.clock,
+                            contentDescription = "AI History",
+                            tint = if (view == AiSheetView.HISTORY) accent else textColor,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(XnotesIcons.close, contentDescription = "Close", tint = textColor, modifier = Modifier.size(20.dp))
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                when (view) {
+                    AiSheetView.SETTINGS -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text("Text Model", color = textColor, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                            OutlinedButton(
-                                onClick = { doRefreshModels(silent = false) },
-                                enabled = !refreshingModels,
-                                shape = RoundedCornerShape(8.dp),
+                            Text(
+                                text = "Paste your free NVIDIA API key from build.nvidia.com (starts with nvapi-). Stored locally on this device only.",
+                                color = mutedColor,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                            )
+                            OutlinedTextField(
+                                value = apiKeyDraft,
+                                onValueChange = { apiKeyDraft = it },
+                                label = { Text("NVIDIA API Key (nvapi-...)") },
+                                singleLine = true,
+                                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { showKey = !showKey }) {
+                                        Icon(XnotesIcons.eye, contentDescription = "Toggle visibility", tint = mutedColor, modifier = Modifier.size(18.dp))
+                                    }
+                                },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = textColor,
+                                    unfocusedTextColor = textColor,
+                                    focusedBorderColor = accent,
+                                    unfocusedBorderColor = borderColor,
+                                    focusedLabelColor = accent,
+                                    unfocusedLabelColor = mutedColor,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text(
-                                    if (refreshingModels) "Updating..." else "Refresh Models",
-                                    fontSize = 11.sp,
-                                    color = accent,
-                                )
+                                Text("Chat Model", color = textColor, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                OutlinedButton(
+                                    onClick = { doRefreshModels(silent = false) },
+                                    enabled = !refreshingModels,
+                                    shape = RoundedCornerShape(8.dp),
+                                ) {
+                                    Text(
+                                        if (refreshingModels) "Updating..." else "Refresh Live",
+                                        fontSize = 11.sp,
+                                        color = accent,
+                                    )
+                                }
+                            }
+
+                            ModelDropdownBox(
+                                selectedModel = selectedTextModel,
+                                models = textModels,
+                                cardBg = cardBg,
+                                textColor = textColor,
+                                mutedColor = mutedColor,
+                                accent = accent,
+                                borderColor = borderColor,
+                                onOpen = {
+                                    if (NvidiaAiClient.isModelCacheStale(context)) doRefreshModels(silent = true)
+                                },
+                                onSelect = { m ->
+                                    selectedTextModel = m
+                                    NvidiaAiClient.setModel(context, m)
+                                },
+                            )
+
+                            Text("Default Vision Model (for Screen Crop)", color = textColor, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                            ModelDropdownBox(
+                                selectedModel = selectedVisionModel,
+                                models = visionModels,
+                                cardBg = cardBg,
+                                textColor = textColor,
+                                mutedColor = mutedColor,
+                                accent = accent,
+                                borderColor = borderColor,
+                                onOpen = {
+                                    if (NvidiaAiClient.isModelCacheStale(context)) doRefreshModels(silent = true)
+                                },
+                                onSelect = { m ->
+                                    selectedVisionModel = m
+                                    NvidiaAiClient.setVisionModel(context, m)
+                                },
+                            )
+
+                            modelRefreshNote?.let { note ->
+                                Text(note, color = mutedColor, fontSize = 11.sp)
+                            }
+
+                            Spacer(Modifier.height(4.dp))
+                            Button(
+                                onClick = {
+                                    NvidiaAiClient.setApiKey(context, apiKeyDraft)
+                                    NvidiaAiClient.setModel(context, selectedTextModel)
+                                    NvidiaAiClient.setVisionModel(context, selectedVisionModel)
+                                    Toast.makeText(context, "NVIDIA AI settings saved", Toast.LENGTH_SHORT).show()
+                                    doRefreshModels(silent = true)
+                                    view = AiSheetView.CHAT
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Save", color = Color.White, fontWeight = FontWeight.SemiBold)
                             }
                         }
+                    }
 
+                    AiSheetView.HISTORY -> {
+                        if (sessions.isEmpty()) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    "No saved AI chats yet.\nSelect text or tap Ask AI to start.",
+                                    color = mutedColor,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                        } else {
+                            val fmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(sessions, key = { it.id }) { s ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(cardBg)
+                                            .border(1.dp, borderColor, RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                activeSessionId = s.id
+                                                activeTitle = s.title
+                                                messages = s.messages
+                                                errorText = null
+                                                view = AiSheetView.CHAT
+                                            }
+                                            .padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                s.title,
+                                                color = textColor,
+                                                fontWeight = FontWeight.Medium,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                "${s.messages.size} messages · ${fmt.format(Date(s.timestampMs))}",
+                                                color = mutedColor,
+                                                fontSize = 11.sp,
+                                            )
+                                        }
+                                        IconButton(onClick = { AiChatStore.deleteSession(context, s.id) }) {
+                                            Icon(XnotesIcons.trash, contentDescription = "Delete", tint = mutedColor, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    AiSheetView.CHAT -> {
+                        // Quick live model dropdown
                         ModelDropdownBox(
                             selectedModel = selectedTextModel,
                             models = textModels,
@@ -361,273 +519,293 @@ fun AiAssistantSheet(
                             mutedColor = mutedColor,
                             accent = accent,
                             borderColor = borderColor,
+                            compact = true,
+                            onOpen = {
+                                if (NvidiaAiClient.isModelCacheStale(context)) doRefreshModels(silent = true)
+                            },
                             onSelect = { m ->
                                 selectedTextModel = m
                                 NvidiaAiClient.setModel(context, m)
                             },
                         )
+                        Spacer(Modifier.height(8.dp))
 
-                        // Auto-updating Vision Model Dropdown
-                        Text("Vision Model (for Cropped Questions)", color = textColor, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                        ModelDropdownBox(
-                            selectedModel = selectedVisionModel,
-                            models = visionModels,
-                            cardBg = cardBg,
-                            textColor = textColor,
-                            mutedColor = mutedColor,
-                            accent = accent,
-                            borderColor = borderColor,
-                            onSelect = { m ->
-                                selectedVisionModel = m
-                                NvidiaAiClient.setVisionModel(context, m)
-                            },
-                        )
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (messages.isEmpty() && !loading) {
+                                item {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 28.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            "Ask by typing, voice, image, camera, or text selection.",
+                                            color = mutedColor,
+                                            fontSize = 13.sp,
+                                        )
+                                    }
+                                }
+                            }
 
-                        modelRefreshNote?.let { note ->
-                            Text(note, color = mutedColor, fontSize = 11.sp)
+                            items(messages) { msg ->
+                                val isUser = msg.isUser
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (isUser) accent.copy(alpha = 0.14f) else cardBg)
+                                        .border(1.dp, if (isUser) accent.copy(alpha = 0.35f) else borderColor, RoundedCornerShape(12.dp))
+                                        .padding(12.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = if (isUser) (if (msg.hasImage) "You · Image" else "You") else "NVIDIA AI",
+                                            color = if (isUser) accent else mutedColor,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.sp,
+                                        )
+                                        if (!isUser) {
+                                            Icon(
+                                                XnotesIcons.copy,
+                                                contentDescription = "Copy answer",
+                                                tint = mutedColor,
+                                                modifier = Modifier
+                                                    .size(16.dp)
+                                                    .clickable { copyToClipboard(msg.text) },
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(5.dp))
+                                    if (isUser) {
+                                        Text(
+                                            text = msg.text,
+                                            color = textColor,
+                                            fontSize = 13.5.sp,
+                                            lineHeight = 20.sp,
+                                        )
+                                    } else {
+                                        AiRichMessage(
+                                            raw = msg.text,
+                                            textColor = textColor,
+                                            mutedColor = mutedColor,
+                                            accent = accent,
+                                            borderColor = borderColor,
+                                            onCopyCode = { copyToClipboard(it) },
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (loading) {
+                                item {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = accent,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Text("Thinking...", color = mutedColor, fontSize = 13.sp)
+                                    }
+                                }
+                            }
+
+                            errorText?.let { err ->
+                                item {
+                                    Text(
+                                        text = err,
+                                        color = palette.danger.toComposeColor(),
+                                        fontSize = 12.sp,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(palette.danger.toComposeColor().copy(alpha = 0.1f))
+                                            .padding(10.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        // Attached image preview with Crop & Remove actions
+                        pendingImage?.let { bmp ->
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(cardBg)
+                                    .border(1.dp, borderColor, RoundedCornerShape(10.dp))
+                                    .padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "Attached image",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(6.dp)),
+                                )
+                                Text(
+                                    text = if (supportsVision) "Image attached" else "Switch to a [Vision] model to send image",
+                                    color = if (supportsVision) textColor else mutedColor,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(onClick = { cropTarget = bmp }, modifier = Modifier.size(32.dp)) {
+                                    Icon(XnotesIcons.crop, contentDescription = "Crop image", tint = accent, modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(onClick = { pendingImage = null }, modifier = Modifier.size(32.dp)) {
+                                    Icon(XnotesIcons.close, contentDescription = "Remove image", tint = mutedColor, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+
+                        // Capability-aware action strip: Image, In-App Camera, Voice
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            // Gallery Image — grayed out when selected model is text-only
+                            IconButton(
+                                onClick = { imagePicker.launch("image/*") },
+                                enabled = supportsVision && !loading,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .alpha(if (supportsVision) 1f else 0.32f),
+                            ) {
+                                Icon(XnotesIcons.image, contentDescription = "Attach image", tint = textColor, modifier = Modifier.size(19.dp))
+                            }
+
+                            // In-App Camera — grayed out when selected model is text-only
+                            IconButton(
+                                onClick = { showCamera = true },
+                                enabled = supportsVision && !loading,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .alpha(if (supportsVision) 1f else 0.32f),
+                            ) {
+                                Icon(XnotesIcons.camera, contentDescription = "In-app camera", tint = textColor, modifier = Modifier.size(19.dp))
+                            }
+
+                            // Voice Input (Speech-to-Text) — always active
+                            IconButton(
+                                onClick = {
+                                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your question")
+                                    }
+                                    runCatching { voiceLauncher.launch(intent) }.onFailure {
+                                        Toast.makeText(context, "Voice input unavailable on this device", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                enabled = !loading,
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Icon(XnotesIcons.mic, contentDescription = "Voice input", tint = textColor, modifier = Modifier.size(19.dp))
+                            }
+
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = if (supportsVision) "Vision enabled" else "Text-only model",
+                                color = if (supportsVision) accent else mutedColor,
+                                fontSize = 11.sp,
+                            )
                         }
 
                         Spacer(Modifier.height(4.dp))
-                        Button(
-                            onClick = {
-                                NvidiaAiClient.setApiKey(context, apiKeyDraft)
-                                NvidiaAiClient.setModel(context, selectedTextModel)
-                                NvidiaAiClient.setVisionModel(context, selectedVisionModel)
-                                Toast.makeText(context, "NVIDIA AI settings saved", Toast.LENGTH_SHORT).show()
-                                doRefreshModels(silent = true)
-                                view = AiSheetView.CHAT
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            shape = RoundedCornerShape(10.dp),
+
+                        // Follow-up input row
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("Save", color = Color.White, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-
-                AiSheetView.HISTORY -> {
-                    if (sessions.isEmpty()) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text(
-                                "No saved AI chats yet.\nSelect text or tap Ask AI to start.",
-                                color = mutedColor,
-                                fontSize = 13.sp,
+                            OutlinedTextField(
+                                value = inputText,
+                                onValueChange = { inputText = it },
+                                placeholder = { Text("Ask a question...", fontSize = 13.sp) },
+                                singleLine = false,
+                                maxLines = 3,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = textColor,
+                                    unfocusedTextColor = textColor,
+                                    focusedBorderColor = accent,
+                                    unfocusedBorderColor = borderColor,
+                                ),
+                                modifier = Modifier.weight(1f),
                             )
-                        }
-                    } else {
-                        val fmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(sessions, key = { it.id }) { s ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(cardBg)
-                                        .border(1.dp, borderColor, RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            activeSessionId = s.id
-                                            activeTitle = s.title
-                                            messages = s.messages
-                                            errorText = null
-                                            view = AiSheetView.CHAT
-                                        }
-                                        .padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            s.title,
-                                            color = textColor,
-                                            fontWeight = FontWeight.Medium,
-                                            fontSize = 13.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            "${s.messages.size} messages · ${fmt.format(Date(s.timestampMs))}",
-                                            color = mutedColor,
-                                            fontSize = 11.sp,
-                                        )
+                            Button(
+                                onClick = {
+                                    val img = if (supportsVision) pendingImage else null
+                                    val q = inputText.trim().ifBlank {
+                                        if (img != null) "Solve or explain this image step-by-step." else ""
                                     }
-                                    IconButton(onClick = {
-                                        AiChatStore.deleteSession(context, s.id)
-                                    }) {
-                                        Icon(XnotesIcons.trash, contentDescription = "Delete", tint = mutedColor, modifier = Modifier.size(18.dp))
+                                    if (q.isEmpty() || loading) return@Button
+                                    inputText = ""
+                                    pendingImage = null
+                                    if (messages.isEmpty()) {
+                                        activeSessionId = UUID.randomUUID().toString()
+                                        activeTitle = q.take(60)
                                     }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                AiSheetView.CHAT -> {
-                    // Quick Model Dropdown right inside Chat view
-                    ModelDropdownBox(
-                        selectedModel = selectedTextModel,
-                        models = textModels,
-                        cardBg = cardBg,
-                        textColor = textColor,
-                        mutedColor = mutedColor,
-                        accent = accent,
-                        borderColor = borderColor,
-                        compact = true,
-                        onSelect = { m ->
-                            selectedTextModel = m
-                            NvidiaAiClient.setModel(context, m)
-                        },
-                    )
-                    Spacer(Modifier.height(8.dp))
-
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (messages.isEmpty() && !loading) {
-                            item {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 32.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        "Ask any question below, select text in a note/PDF, or crop a question with the AI button.",
-                                        color = mutedColor,
-                                        fontSize = 13.sp,
-                                    )
-                                }
-                            }
-                        }
-
-                        items(messages) { msg ->
-                            val isUser = msg.isUser
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (isUser) accent.copy(alpha = 0.14f) else cardBg)
-                                    .border(1.dp, if (isUser) accent.copy(alpha = 0.35f) else borderColor, RoundedCornerShape(12.dp))
-                                    .padding(12.dp),
+                                    val next = messages + AiMessage(isUser = true, text = q, hasImage = img != null)
+                                    messages = next
+                                    persistCurrent(next)
+                                    sendToNvidia(next, image = img)
+                                },
+                                enabled = !loading && (inputText.isNotBlank() || (supportsVision && pendingImage != null)),
+                                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                shape = RoundedCornerShape(10.dp),
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = if (isUser) "You" else "NVIDIA AI",
-                                        color = if (isUser) accent else mutedColor,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 11.sp,
-                                    )
-                                    if (!isUser) {
-                                        Icon(
-                                            XnotesIcons.copy,
-                                            contentDescription = "Copy answer",
-                                            tint = mutedColor,
-                                            modifier = Modifier
-                                                .size(16.dp)
-                                                .clickable { copyToClipboard(msg.text) },
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = msg.text,
-                                    color = textColor,
-                                    fontSize = 13.5.sp,
-                                    lineHeight = 20.sp,
-                                )
+                                Text("Send", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
-                        }
-
-                        if (loading) {
-                            item {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    CircularProgressIndicator(
-                                        color = accent,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Text("Thinking...", color = mutedColor, fontSize = 13.sp)
-                                }
-                            }
-                        }
-
-                        errorText?.let { err ->
-                            item {
-                                Text(
-                                    text = err,
-                                    color = palette.danger.toComposeColor(),
-                                    fontSize = 12.sp,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(palette.danger.toComposeColor().copy(alpha = 0.1f))
-                                        .padding(10.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-
-                    // Follow-up input row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = inputText,
-                            onValueChange = { inputText = it },
-                            placeholder = { Text("Ask a follow-up...", fontSize = 13.sp) },
-                            singleLine = false,
-                            maxLines = 3,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = textColor,
-                                unfocusedTextColor = textColor,
-                                focusedBorderColor = accent,
-                                unfocusedBorderColor = borderColor,
-                            ),
-                            modifier = Modifier.weight(1f),
-                        )
-                        Button(
-                            onClick = {
-                                val q = inputText.trim()
-                                if (q.isEmpty() || loading) return@Button
-                                inputText = ""
-                                if (messages.isEmpty()) {
-                                    activeSessionId = UUID.randomUUID().toString()
-                                    activeTitle = q.take(60)
-                                }
-                                val next = messages + AiMessage(isUser = true, text = q)
-                                messages = next
-                                persistCurrent(next)
-                                sendToNvidia(next, image = null)
-                            },
-                            enabled = !loading && inputText.isNotBlank(),
-                            colors = ButtonDefaults.buttonColors(containerColor = accent),
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            Text("Send", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
             }
+        }
+
+        // Full-screen In-App Camera overlay -> hands photo straight to Crop overlay
+        if (showCamera) {
+            AiCameraOverlay(
+                onCaptured = { bmp ->
+                    showCamera = false
+                    cropTarget = bmp
+                },
+                onCancel = { showCamera = false },
+            )
+        }
+
+        // Full-screen Crop overlay for camera or gallery image
+        cropTarget?.let { target ->
+            AiCropOverlay(
+                frame = target,
+                onConfirm = { cropped ->
+                    cropTarget = null
+                    pendingImage = cropped
+                },
+                onCancel = { cropTarget = null },
+            )
         }
     }
 }
@@ -642,9 +820,11 @@ private fun ModelDropdownBox(
     accent: Color,
     borderColor: Color,
     compact: Boolean = false,
+    onOpen: () -> Unit = {},
     onSelect: (String) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val selectedIsVision = NvidiaAiClient.isVisionModel(selectedModel)
 
     Box(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -653,7 +833,10 @@ private fun ModelDropdownBox(
                 .clip(RoundedCornerShape(10.dp))
                 .background(cardBg)
                 .border(1.dp, if (expanded) accent else borderColor, RoundedCornerShape(10.dp))
-                .clickable { expanded = true }
+                .clickable {
+                    onOpen()
+                    expanded = true
+                }
                 .padding(horizontal = 12.dp, vertical = if (compact) 8.dp else 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -667,7 +850,20 @@ private fun ModelDropdownBox(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Spacer(Modifier.width(8.dp))
+            if (selectedIsVision) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Vision",
+                    color = accent,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(accent.copy(alpha = 0.14f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                )
+            }
+            Spacer(Modifier.width(6.dp))
             Icon(
                 XnotesIcons.chevronDown,
                 contentDescription = "Select model",
@@ -680,16 +876,17 @@ private fun ModelDropdownBox(
             expanded = expanded,
             onDismissRequest = { expanded = false },
             modifier = Modifier
-                .heightIn(max = 320.dp)
+                .heightIn(max = 340.dp)
                 .background(cardBg),
         ) {
             models.forEach { modelId ->
                 val isSelected = modelId == selectedModel
+                val isVision = NvidiaAiClient.isVisionModel(modelId)
                 DropdownMenuItem(
                     text = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
                                 text = modelId,
@@ -700,6 +897,14 @@ private fun ModelDropdownBox(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
+                            if (isVision) {
+                                Text(
+                                    text = "Vision",
+                                    color = accent,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
                             if (isSelected) {
                                 Icon(
                                     XnotesIcons.check,
