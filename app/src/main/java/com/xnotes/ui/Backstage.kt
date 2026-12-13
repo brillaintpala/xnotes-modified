@@ -660,6 +660,17 @@ private fun ZenithPane() {
     val ownerScope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
         Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(XnotesIcons.clock, null, tint = palette.accent.toComposeColor(), modifier = Modifier.size(22.dp))
+            Column {
+                Text("ZENITH", color = palette.accent.toComposeColor(), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                Text("Your independent study system", color = palette.textDim.toComposeColor(), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
