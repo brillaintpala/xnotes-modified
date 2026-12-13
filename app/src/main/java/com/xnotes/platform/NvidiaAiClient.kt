@@ -7,6 +7,10 @@ import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -284,23 +288,34 @@ object NvidiaAiClient {
         }
     }
 
+    private val _usage = MutableStateFlow(NvidiaApiUsage())
+    val usage: StateFlow<NvidiaApiUsage> = _usage.asStateFlow()
+
+    /** Result of a streamed chat turn with strictly separated thinking and answer buffers. */
+    data class StreamResult(
+        val answer: String,
+        val thinking: String,
+        val thinkingSeconds: Int,
+    )
+
     /**
-     * Streams a chat completion (SSE) with truthful status callbacks, cancellation support,
-     * and reasoning-mode mapping for supported models.
+     * Streams a chat completion (SSE) with strict separation of internal reasoning (`thinking`)
+     * and user-facing `answer`, real HTTP response-header inspection, and cancellation support.
      */
     suspend fun streamChat(
         context: Context,
         history: List<AiMessage>,
         image: Bitmap? = null,
-        onStatus: (String) -> Unit = {},
-        onDelta: (String) -> Unit = {},
-    ): String = withContext(Dispatchers.IO) {
+        onPhase: (AiRequestPhase) -> Unit = {},
+        onThinkingDelta: (String) -> Unit = {},
+        onAnswerDelta: (String) -> Unit = {},
+    ): StreamResult = withContext(Dispatchers.IO) {
         val apiKey = getApiKey(context)
         if (apiKey.isEmpty()) {
             throw IOException("Missing NVIDIA API key. Tap Settings (sliders icon) and paste your free nvapi-... key from build.nvidia.com.")
         }
 
-        onStatus("Preparing request...")
+        onPhase(AiRequestPhase.SENDING)
         val currentModel = getModel(context)
         val model = if (image != null) {
             if (isVisionModel(currentModel)) currentModel else getVisionModel(context)
@@ -313,13 +328,13 @@ object NvidiaAiClient {
             history.forEachIndexed { idx, m ->
                 val isLastUser = m.isUser && idx == history.lastIndex
                 if (isLastUser && image != null) {
-                    onStatus("Encoding image...")
                     val b64 = bitmapToBase64Jpeg(image)
                     val contentArr = JSONArray()
                         .put(JSONObject().put("type", "text").put("text", m.text.ifBlank { "Solve or explain what is shown in this image." }))
                         .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64")))
                     put(JSONObject().put("role", "user").put("content", contentArr))
                 } else {
+                    // Only ever send actual user/assistant final responses (never thinking or UI status)
                     put(JSONObject().put("role", if (m.isUser) "user" else "assistant").put("content", m.text))
                 }
             }
@@ -331,14 +346,14 @@ object NvidiaAiClient {
             .put("temperature", 0.3)
             .put("max_tokens", 2048)
             .put("stream", true)
+            .put("stream_options", JSONObject().put("include_usage", true))
 
-        // Map reasoning mode only when the selected model supports it
         val reasoning = getReasoningMode(context)
         if (supportsReasoning(model) && reasoning != "off") {
             payload.put("chat_template_kwargs", JSONObject().put("enable_thinking", true))
         }
 
-        onStatus("Waiting for $model...")
+        onPhase(AiRequestPhase.CONNECTING)
         val conn = (URL(CHAT_ENDPOINT).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 20_000
@@ -349,60 +364,85 @@ object NvidiaAiClient {
             setRequestProperty("Accept", "text/event-stream")
         }
 
+        val startedMs = System.currentTimeMillis()
+        var firstAnswerMs = 0L
+
         try {
             conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
+
+            // Capture actual NVIDIA API rate-limit headers (never fabricated)
+            val headersMap = conn.headerFields.filterKeys { it != null }.mapKeys { it.key!! }
+            _usage.update { prev -> NvidiaSseParser.updateUsageFromHeaders(prev, headersMap, model, code) }
+
             if (code !in 200..299) {
+                if (code == 429) onPhase(AiRequestPhase.RATE_LIMITED) else onPhase(AiRequestPhase.ERROR)
                 val errBody = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                val errMsg = runCatching {
+                val bodyMsg = runCatching {
                     val o = JSONObject(errBody)
                     o.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() && it != "null" }
                         ?: o.optString("detail").takeIf { it.isNotBlank() && it != "null" }
                         ?: o.optString("title").takeIf { it.isNotBlank() && it != "null" }
-                }.getOrNull().orEmpty()
-                val hint = when (code) {
-                    401 -> "Invalid NVIDIA API key. Check your nvapi-... key in Settings."
-                    404 -> "Model '$model' is unavailable. Pick another model from the dropdown."
-                    429 -> "Rate limit reached on NVIDIA free tier. Wait a moment and retry."
-                    else -> errMsg.ifBlank { "HTTP $code from NVIDIA AI" }
-                }
-                throw IOException(hint)
+                }.getOrNull()
+                val retryAfter = _usage.value.retryAfterSeconds
+                throw IOException(NvidiaSseParser.mapHttpError(code, model, retryAfter, bodyMsg))
             }
 
-            onStatus("Receiving response...")
-            val fullText = StringBuilder()
-            val reasoningFallback = StringBuilder()
+            onPhase(AiRequestPhase.THINKING)
+            val parser = NvidiaSseParser()
+            val thinkingBuf = StringBuilder()
+            val answerBuf = StringBuilder()
+
+            fun handleEvents(events: List<SseEvent>): Boolean {
+                for (ev in events) {
+                    when (ev) {
+                        is SseEvent.ThinkingDelta -> {
+                            thinkingBuf.append(ev.text)
+                            onThinkingDelta(thinkingBuf.toString())
+                        }
+                        is SseEvent.AnswerDelta -> {
+                            if (firstAnswerMs == 0L) {
+                                firstAnswerMs = System.currentTimeMillis()
+                                onPhase(AiRequestPhase.GENERATING)
+                            }
+                            answerBuf.append(ev.text)
+                            onAnswerDelta(answerBuf.toString())
+                        }
+                        is SseEvent.UsageUpdate -> {
+                            _usage.update { prev ->
+                                prev.copy(
+                                    lastPromptTokens = ev.promptTokens ?: prev.lastPromptTokens,
+                                    lastCompletionTokens = ev.completionTokens ?: prev.lastCompletionTokens,
+                                    lastTotalTokens = ev.totalTokens ?: prev.lastTotalTokens,
+                                )
+                            }
+                        }
+                        is SseEvent.Done -> return true
+                    }
+                }
+                return false
+            }
 
             BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                 var line: String?
                 while (reader.readLine().also { line = it } != null) {
                     currentCoroutineContext().ensureActive()
-                    val trimmed = line?.trim().orEmpty()
-                    if (!trimmed.startsWith("data:")) continue
-                    val data = trimmed.removePrefix("data:").trim()
-                    if (data == "[DONE]" || data.isEmpty()) break
-
-                    val chunk = runCatching { JSONObject(data) }.getOrNull() ?: continue
-                    val delta = chunk.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
-
-                    val contentPart = if (!delta.isNull("content")) delta.optString("content", "") else ""
-                    if (contentPart.isNotEmpty() && contentPart != "null") {
-                        fullText.append(contentPart)
-                        onDelta(fullText.toString())
-                    } else {
-                        val rPart = if (!delta.isNull("reasoning_content")) delta.optString("reasoning_content", "") else ""
-                        if (rPart.isNotEmpty() && rPart != "null") {
-                            reasoningFallback.append(rPart)
-                        }
-                    }
+                    if (handleEvents(parser.parseLine(line.orEmpty()))) break
                 }
             }
+            handleEvents(parser.flush())
 
-            val finalAnswer = fullText.toString().trim().ifEmpty { reasoningFallback.toString().trim() }
+            val finalAnswer = answerBuf.toString().trim()
+            val finalThinking = thinkingBuf.toString().trim()
+            val thinkEndMs = if (firstAnswerMs > 0L) firstAnswerMs else System.currentTimeMillis()
+            val thinkSec = (((thinkEndMs - startedMs) + 500L) / 1000L).toInt().coerceAtLeast(1)
+
+            // STRICT SEPARATION: never dump internal reasoning into finalAnswer!
             if (finalAnswer.isEmpty() || finalAnswer == "null") {
-                throw IOException("Empty response from NVIDIA AI (model: $model). Try another model from the dropdown.")
+                throw IOException("Model '$model' returned no final answer text. Try another model or retry.")
             }
-            finalAnswer
+            onPhase(AiRequestPhase.COMPLETED)
+            StreamResult(answer = finalAnswer, thinking = finalThinking, thinkingSeconds = thinkSec)
         } finally {
             conn.disconnect()
         }

@@ -11,6 +11,7 @@ import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -116,7 +117,11 @@ fun AiAssistantSheet(
 
     LaunchedEffect(Unit) { AiChatController.init(context) }
     val chatState by AiChatController.state.collectAsState()
+    val apiUsage by NvidiaAiClient.usage.collectAsState()
     val sessions by AiChatStore.sessions.collectAsState()
+    var showUsagePanel by remember { mutableStateOf(false) }
+    var editingMsgIdx by remember { mutableStateOf<Int?>(null) }
+    var editingDraft by remember { mutableStateOf("") }
 
     var view by remember(showHistoryInitially, request?.id) {
         mutableStateOf(
@@ -207,9 +212,9 @@ fun AiAssistantSheet(
         AiChatController.startFreshWithPrompt(context, promptText, request.image)
     }
 
-    LaunchedEffect(chatState.messages.size, chatState.streamingReply.length) {
-        if (chatState.messages.isNotEmpty() || chatState.streamingReply.isNotEmpty()) {
-            val target = (chatState.messages.size + if (chatState.streamingReply.isNotEmpty()) 1 else 0 - 1).coerceAtLeast(0)
+    LaunchedEffect(chatState.messages.size, chatState.answerContent.length, chatState.thinkingContent.length) {
+        if (chatState.messages.isNotEmpty() || chatState.answerContent.isNotEmpty() || chatState.thinkingContent.isNotEmpty()) {
+            val target = (chatState.messages.size + if (chatState.isResponding) 1 else 0 - 1).coerceAtLeast(0)
             listState.animateScrollToItem(target)
         }
     }
@@ -487,7 +492,7 @@ fun AiAssistantSheet(
                     }
 
                     AiSheetView.CHAT -> {
-                        // Model selector pill
+                        // Model selector pill + compact API Usage & Rate-Limit Monitor toggle
                         ModelDropdownBox(
                             selectedModel = selectedTextModel,
                             models = textModels,
@@ -503,7 +508,67 @@ fun AiAssistantSheet(
                                 NvidiaAiClient.setModel(context, m)
                             },
                         )
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(6.dp))
+
+                        // Compact NVIDIA API Usage & Rate-Limit Monitor
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(cardBg)
+                                .border(1.dp, if (apiUsage.isRateLimited) palette.danger.toComposeColor() else borderColor, RoundedCornerShape(10.dp))
+                                .clickable { showUsagePanel = !showUsagePanel }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "NVIDIA AI · ${apiUsage.connectionStatus} · ${chatState.phase.label}",
+                                    color = if (apiUsage.isRateLimited) palette.danger.toComposeColor() else mutedColor,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(
+                                    if (showUsagePanel) XnotesIcons.chevronUp else XnotesIcons.chevronDown,
+                                    contentDescription = "API status",
+                                    tint = mutedColor,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                            AnimatedVisibility(visible = showUsagePanel) {
+                                Column(
+                                    modifier = Modifier.padding(top = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    val reqQuota = if (apiUsage.requestsRemaining != null || apiUsage.requestLimit != null) {
+                                        "${apiUsage.requestsRemaining ?: "?"} / ${apiUsage.requestLimit ?: "?"}"
+                                    } else {
+                                        "Not provided by provider"
+                                    }
+                                    val tokQuota = if (apiUsage.tokensRemaining != null || apiUsage.tokenLimit != null) {
+                                        "${apiUsage.tokensRemaining ?: "?"} / ${apiUsage.tokenLimit ?: "?"}"
+                                    } else if (apiUsage.lastTotalTokens != null) {
+                                        "Last turn: ${apiUsage.lastTotalTokens} tokens (limit: Unavailable)"
+                                    } else {
+                                        "Unavailable"
+                                    }
+                                    Text("Model: ${apiUsage.model.ifBlank { selectedTextModel }}", color = mutedColor, fontSize = 10.5.sp)
+                                    Text("Last request: ${apiUsage.lastRequestStatus}", color = mutedColor, fontSize = 10.5.sp)
+                                    Text("Request quota: $reqQuota", color = mutedColor, fontSize = 10.5.sp)
+                                    Text("Token usage: $tokQuota", color = mutedColor, fontSize = 10.5.sp)
+                                    apiUsage.resetTime?.let { Text("Rate-limit reset: $it", color = mutedColor, fontSize = 10.5.sp) }
+                                    apiUsage.retryAfterSeconds?.let {
+                                        Text("Retry after: ${it}s", color = palette.danger.toComposeColor(), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
 
                         // ChatGPT-style conversation feed
                         LazyColumn(
@@ -535,32 +600,102 @@ fun AiAssistantSheet(
 
                             itemsIndexed(chatState.messages) { idx, msg ->
                                 if (msg.isUser) {
-                                    // ChatGPT-style right-aligned user pill
+                                    // ChatGPT-style right-aligned user pill with Edit & Resubmit
                                     Box(
                                         modifier = Modifier.fillMaxWidth(),
                                         contentAlignment = Alignment.CenterEnd,
                                     ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .widthIn(max = 360.dp)
-                                                .clip(RoundedCornerShape(18.dp))
-                                                .background(accent.copy(alpha = 0.16f))
-                                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                                        ) {
-                                            if (msg.hasImage) {
-                                                Text("Image attached", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
-                                                Spacer(Modifier.height(2.dp))
+                                        if (editingMsgIdx == idx) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(0.9f)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(cardBg)
+                                                    .border(1.dp, accent, RoundedCornerShape(14.dp))
+                                                    .padding(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = editingDraft,
+                                                    onValueChange = { editingDraft = it },
+                                                    maxLines = 4,
+                                                    colors = OutlinedTextFieldDefaults.colors(
+                                                        focusedTextColor = textColor,
+                                                        unfocusedTextColor = textColor,
+                                                        focusedBorderColor = accent,
+                                                        unfocusedBorderColor = borderColor,
+                                                    ),
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Button(
+                                                        onClick = {
+                                                            val txt = editingDraft.trim()
+                                                            editingMsgIdx = null
+                                                            if (txt.isNotEmpty()) AiChatController.editAndResubmit(context, idx, txt)
+                                                        },
+                                                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                                        shape = RoundedCornerShape(8.dp),
+                                                    ) {
+                                                        Text("Resubmit", color = Color.White, fontSize = 11.5.sp)
+                                                    }
+                                                    OutlinedButton(
+                                                        onClick = { editingMsgIdx = null },
+                                                        shape = RoundedCornerShape(8.dp),
+                                                    ) {
+                                                        Text("Cancel", color = textColor, fontSize = 11.5.sp)
+                                                    }
+                                                }
                                             }
-                                            Text(msg.text, color = textColor, fontSize = 13.5.sp, lineHeight = 20.sp)
+                                        } else {
+                                            Column(horizontalAlignment = Alignment.End) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .widthIn(max = 360.dp)
+                                                        .clip(RoundedCornerShape(18.dp))
+                                                        .background(accent.copy(alpha = 0.16f))
+                                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                                ) {
+                                                    if (msg.hasImage) {
+                                                        Text("Image attached", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                                                        Spacer(Modifier.height(2.dp))
+                                                    }
+                                                    Text(msg.text, color = textColor, fontSize = 13.5.sp, lineHeight = 20.sp)
+                                                }
+                                                if (!chatState.isResponding) {
+                                                    Text(
+                                                        text = "Edit",
+                                                        color = mutedColor,
+                                                        fontSize = 10.5.sp,
+                                                        modifier = Modifier
+                                                            .padding(top = 2.dp, end = 6.dp)
+                                                            .clickable {
+                                                                editingMsgIdx = idx
+                                                                editingDraft = msg.text
+                                                            },
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 } else {
-                                    // ChatGPT-style full-width clean AI response + action row
+                                    // ChatGPT-style full-width clean AI response + DeepSeek-style collapsible Thinking section
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 2.dp),
                                     ) {
+                                        if (msg.thinking.isNotEmpty() || msg.thinkingSeconds > 0) {
+                                            DeepSeekThinkingBox(
+                                                thinkingText = msg.thinking,
+                                                elapsedSeconds = msg.thinkingSeconds,
+                                                isLive = false,
+                                                mutedColor = mutedColor,
+                                                borderColor = borderColor,
+                                                cardBg = cardBg,
+                                            )
+                                            Spacer(Modifier.height(6.dp))
+                                        }
                                         AiRichMessage(
                                             raw = msg.text,
                                             textColor = textColor,
@@ -626,31 +761,32 @@ fun AiAssistantSheet(
                                 }
                             }
 
-                            // Live streaming response
-                            if (chatState.isResponding && chatState.streamingReply.isNotEmpty()) {
-                                item {
-                                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
-                                        AiRichMessage(
-                                            raw = chatState.streamingReply,
-                                            textColor = textColor,
-                                            mutedColor = mutedColor,
-                                            accent = accent,
-                                            borderColor = borderColor,
-                                            onCopyCode = { copyToClipboard(it) },
-                                        )
-                                    }
-                                }
-                            }
-
+                            // Live DeepSeek-style Thinking + Separate Streaming Answer
                             if (chatState.isResponding) {
                                 item {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        CircularProgressIndicator(color = accent, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
-                                        Text(chatState.statusText.ifBlank { "Thinking..." }, color = mutedColor, fontSize = 12.sp)
+                                        DeepSeekThinkingBox(
+                                            thinkingText = chatState.thinkingContent,
+                                            elapsedSeconds = 0,
+                                            isLive = chatState.answerContent.isEmpty(),
+                                            statusLabel = chatState.statusText.ifBlank { "Thinking..." },
+                                            mutedColor = mutedColor,
+                                            borderColor = borderColor,
+                                            cardBg = cardBg,
+                                        )
+                                        if (chatState.answerContent.isNotEmpty()) {
+                                            AiRichMessage(
+                                                raw = chatState.answerContent,
+                                                textColor = textColor,
+                                                mutedColor = mutedColor,
+                                                accent = accent,
+                                                borderColor = borderColor,
+                                                onCopyCode = { copyToClipboard(it) },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -893,6 +1029,77 @@ fun AiAssistantSheet(
                     pendingImage = cropped
                 },
                 onCancel = { cropTarget = null },
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeepSeekThinkingBox(
+    thinkingText: String,
+    elapsedSeconds: Int,
+    isLive: Boolean,
+    statusLabel: String = "Thinking...",
+    mutedColor: Color,
+    borderColor: Color,
+    cardBg: Color,
+) {
+    var expanded by remember(isLive) { mutableStateOf(isLive && thinkingText.isNotEmpty()) }
+    val hasSummary = thinkingText.isNotBlank()
+    val headerLabel = when {
+        isLive -> statusLabel
+        elapsedSeconds > 0 -> "Thought for $elapsedSeconds second${if (elapsedSeconds == 1) "" else "s"}"
+        else -> "Thought"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(cardBg.copy(alpha = 0.65f))
+            .border(1.dp, borderColor.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+            .clickable(enabled = hasSummary) { expanded = !expanded }
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (isLive) {
+                    CircularProgressIndicator(
+                        color = mutedColor,
+                        strokeWidth = 1.6.dp,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+                Text(
+                    text = headerLabel,
+                    color = mutedColor,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+            if (hasSummary) {
+                Icon(
+                    if (expanded) XnotesIcons.chevronUp else XnotesIcons.chevronDown,
+                    contentDescription = "Toggle thinking",
+                    tint = mutedColor,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+        AnimatedVisibility(visible = expanded && hasSummary) {
+            Text(
+                text = thinkingText,
+                color = mutedColor,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                modifier = Modifier.padding(top = 6.dp),
             )
         }
     }

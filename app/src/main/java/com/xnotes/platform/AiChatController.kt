@@ -24,7 +24,9 @@ data class AiChatUiState(
     val sessionId: String = UUID.randomUUID().toString(),
     val title: String = "New Chat",
     val messages: List<AiMessage> = emptyList(),
-    val streamingReply: String = "",
+    val thinkingContent: String = "",
+    val answerContent: String = "",
+    val phase: AiRequestPhase = AiRequestPhase.IDLE,
     val isResponding: Boolean = false,
     val statusText: String = "",
     val errorText: String? = null,
@@ -119,6 +121,20 @@ object AiChatController {
         runStream(context.applicationContext, trimmed, image = null)
     }
 
+    fun editAndResubmit(context: Context, userMessageIndex: Int, newText: String) {
+        init(context)
+        val clean = newText.trim()
+        if (clean.isEmpty()) return
+        activeJob?.cancel()
+        activeJob = null
+        val cur = _state.value
+        if (userMessageIndex !in cur.messages.indices || !cur.messages[userMessageIndex].isUser) return
+        val kept = cur.messages.take(userMessageIndex) + cur.messages[userMessageIndex].copy(text = clean)
+        _state.update { it.copy(messages = kept, errorText = null, thinkingContent = "", answerContent = "") }
+        persistCurrent(context.applicationContext)
+        runStream(context.applicationContext, kept, image = null)
+    }
+
     fun stopGenerating() {
         activeJob?.cancel()
     }
@@ -162,42 +178,60 @@ object AiChatController {
         _state.update {
             it.copy(
                 isResponding = true,
-                streamingReply = "",
-                statusText = "Preparing request...",
+                phase = AiRequestPhase.SENDING,
+                thinkingContent = "",
+                answerContent = "",
+                statusText = AiRequestPhase.SENDING.label,
                 errorText = null,
             )
         }
         activeJob = scope.launch {
             try {
-                val reply = NvidiaAiClient.streamChat(
+                val res = NvidiaAiClient.streamChat(
                     context = ctx,
                     history = history,
                     image = image,
-                    onStatus = { st -> _state.update { it.copy(statusText = st) } },
-                    onDelta = { partial -> _state.update { it.copy(streamingReply = partial) } },
+                    onPhase = { ph -> _state.update { it.copy(phase = ph, statusText = ph.label) } },
+                    onThinkingDelta = { t -> _state.update { it.copy(thinkingContent = t) } },
+                    onAnswerDelta = { a -> _state.update { it.copy(answerContent = a) } },
                 )
                 _state.update {
                     it.copy(
-                        messages = history + AiMessage(isUser = false, text = reply),
-                        streamingReply = "",
+                        messages = history + AiMessage(
+                            isUser = false,
+                            text = res.answer,
+                            thinking = res.thinking,
+                            thinkingSeconds = res.thinkingSeconds,
+                        ),
+                        thinkingContent = "",
+                        answerContent = "",
+                        phase = AiRequestPhase.COMPLETED,
                     )
                 }
                 persistCurrent(ctx)
             } catch (_: CancellationException) {
-                val partial = _state.value.streamingReply.trim()
+                val partialAns = _state.value.answerContent.trim()
+                val partialThink = _state.value.thinkingContent.trim()
                 _state.update { cur ->
-                    val updated = if (partial.isNotEmpty()) {
-                        history + AiMessage(isUser = false, text = "$partial\n\n*(Stopped)*")
+                    val updated = if (partialAns.isNotEmpty()) {
+                        history + AiMessage(isUser = false, text = "$partialAns\n\n*(Cancelled)*", thinking = partialThink)
                     } else {
                         cur.messages
                     }
-                    cur.copy(messages = updated, streamingReply = "")
+                    cur.copy(
+                        messages = updated,
+                        thinkingContent = "",
+                        answerContent = "",
+                        phase = AiRequestPhase.CANCELLED,
+                    )
                 }
                 persistCurrent(ctx)
             } catch (e: Exception) {
                 _state.update {
                     it.copy(
-                        streamingReply = "",
+                        thinkingContent = "",
+                        answerContent = "",
+                        phase = if (it.phase == AiRequestPhase.RATE_LIMITED) AiRequestPhase.RATE_LIMITED else AiRequestPhase.ERROR,
                         errorText = e.message ?: "Request failed.",
                     )
                 }

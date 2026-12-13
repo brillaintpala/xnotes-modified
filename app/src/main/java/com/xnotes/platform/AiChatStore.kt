@@ -13,6 +13,8 @@ data class AiMessage(
     val isUser: Boolean,
     val text: String,
     val hasImage: Boolean = false,
+    val thinking: String = "",
+    val thinkingSeconds: Int = 0,
 )
 
 data class AiChatSession(
@@ -46,11 +48,13 @@ object AiChatStore {
                 for (j in 0 until msgsArr.length()) {
                     val m = msgsArr.optJSONObject(j) ?: continue
                     msgs.add(
-                        AiMessage(
-                            isUser = m.optBoolean("isUser", false),
-                            text = m.optString("text", ""),
-                            hasImage = m.optBoolean("hasImage", false),
-                        )
+                    AiMessage(
+                        isUser = m.optBoolean("isUser", false),
+                        text = m.optString("text", ""),
+                        hasImage = m.optBoolean("hasImage", false),
+                        thinking = m.optString("thinking", ""),
+                        thinkingSeconds = m.optInt("thinkingSeconds", 0),
+                    )
                     )
                 }
                 list.add(
@@ -96,6 +100,8 @@ object AiChatStore {
                     mo.put("isUser", m.isUser)
                     mo.put("text", m.text)
                     mo.put("hasImage", m.hasImage)
+                    if (m.thinking.isNotEmpty()) mo.put("thinking", m.thinking)
+                    if (m.thinkingSeconds > 0) mo.put("thinkingSeconds", m.thinkingSeconds)
                     msgsArr.put(mo)
                 }
                 o.put("messages", msgsArr)
