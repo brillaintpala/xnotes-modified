@@ -77,7 +77,7 @@ class HourlyViewModel(private val repository: HourlyRepository) : ViewModel() {
         val counts = day.rows.flatMap(HourRow::tagIds).groupingBy { it }.eachCount()
         val today = LocalDate.now()
         val strip = (-3..3).map { day.date.plusDays(it.toLong()) }.map { date ->
-            DayStripItem(date, date == today, date == day.selectedDate, date > today, base.stripCounts[date] ?: 0)
+            DayStripItem(date, date == today, date == day.date, date > today, base.stripCounts[date] ?: 0)
         }
         val rangeModel = TrendsCalculator.compute(entries, tags, days, selectedFilters, today)
         HourlyUiState(
@@ -93,9 +93,11 @@ class HourlyViewModel(private val repository: HourlyRepository) : ViewModel() {
             allTags = tags,
             trends = rangeModel,
         )
-    }.combine(picker, manage, expanded, notice) { ui, pickerHour, manageOpen, expandedSet, message ->
-        ui.copy(pickerOpenForHour = pickerHour, manageTagsOpen = manageOpen, expandedParents = expandedSet, notice = message)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HourlyUiState())
+    }.combine(picker) { ui, pickerHour -> ui.copy(pickerOpenForHour = pickerHour) }
+        .combine(manage) { ui, manageOpen -> ui.copy(manageTagsOpen = manageOpen) }
+        .combine(expanded) { ui, expandedSet -> ui.copy(expandedParents = expandedSet) }
+        .combine(notice) { ui, message -> ui.copy(notice = message) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HourlyUiState())
 
     init { viewModelScope.launch { repository.seedDefaults() } }
 

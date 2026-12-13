@@ -40,7 +40,7 @@ internal fun HourRowItem(row: HourRow, tags: List<TagEntity>, isNow: Boolean, on
     ) {
         Box(Modifier.width(3.dp).heightIn(min = 50.dp).background(stripe))
         Text("%02d:00".format(row.hour), Modifier.width(54.dp).padding(start = 8.dp), color = if (isNow) colors.primary else colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-        Column(Modifier.weight(1f).padding(vertical = 5.dp, end = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(Modifier.weight(1f).padding(top = 5.dp, bottom = 5.dp, end = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (selected.isEmpty()) {
                     Surface(onClick = onOpenPicker, color = colors.surfaceVariant, shape = RoundedCornerShape(8.dp)) {

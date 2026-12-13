@@ -95,5 +95,6 @@ abstract class HourlyDatabase : RoomDatabase() {
         fun get(context: Context): HourlyDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, HourlyDatabase::class.java, "hourly-calendar.db")
                 .build().also { instance = it }
+        }
     }
 }
