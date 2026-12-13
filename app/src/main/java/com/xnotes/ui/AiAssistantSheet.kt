@@ -28,10 +28,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -67,15 +70,12 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.xnotes.platform.AiChatSession
+import com.xnotes.platform.AiChatController
 import com.xnotes.platform.AiChatStore
-import com.xnotes.platform.AiMessage
 import com.xnotes.platform.NvidiaAiClient
 import com.xnotes.ui.icons.XnotesIcons
 import com.xnotes.ui.theme.LocalPalette
 import com.xnotes.ui.theme.toComposeColor
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -92,11 +92,11 @@ data class AiRequest(
 private enum class AiSheetView { CHAT, HISTORY, SETTINGS }
 
 /**
- * Floating NVIDIA AI assistant sheet:
- * - Live auto-updating model dropdown (non-EOL flagship text & vision models)
- * - Capability-aware UI: Image & In-App Camera un-gray for Vision models and gray out for text-only models
- * - Voice input (Speech-to-Text), Gallery Image + In-App Camera + Crop, Rich Math/Tables/Code rendering
- * - Saved resumable chat history and in-sheet API key / model settings
+ * ChatGPT-style floating NVIDIA AI assistant sheet backed by [AiChatController]:
+ * - Continues streaming in the background even if the sheet is closed
+ * - Supports message queueing while streaming
+ * - Live auto-updating model dropdown, capability-aware Vision/Reasoning UI,
+ *   In-App Camera + Crop, Gallery Image, Voice input, GenAI Image Generation, and Rich Math/Tables
  */
 @Composable
 fun AiAssistantSheet(
@@ -114,6 +114,10 @@ fun AiAssistantSheet(
     val accent = palette.accent.toComposeColor()
     val borderColor = palette.border.toComposeColor()
 
+    LaunchedEffect(Unit) { AiChatController.init(context) }
+    val chatState by AiChatController.state.collectAsState()
+    val sessions by AiChatStore.sessions.collectAsState()
+
     var view by remember(showHistoryInitially, request?.id) {
         mutableStateOf(
             when {
@@ -125,20 +129,7 @@ fun AiAssistantSheet(
         )
     }
 
-    LaunchedEffect(Unit) { AiChatStore.load(context) }
-    val sessions by AiChatStore.sessions.collectAsState()
-    var activeSessionId by remember { mutableStateOf(UUID.randomUUID().toString()) }
-    var activeTitle by remember { mutableStateOf("NVIDIA AI") }
-    var messages by remember { mutableStateOf<List<AiMessage>>(emptyList()) }
     var inputText by remember { mutableStateOf("") }
-    var loading by remember { mutableStateOf(false) }
-    var statusText by remember { mutableStateOf("") }
-    var streamingReply by remember { mutableStateOf("") }
-    var activeJob by remember { mutableStateOf<Job?>(null) }
-    var errorText by remember { mutableStateOf<String?>(null) }
-    var generatedImages by remember { mutableStateOf<List<Pair<String, Bitmap>>>(emptyList()) }
-
-    // Attached image + in-app camera / crop state
     var pendingImage by remember { mutableStateOf<Bitmap?>(null) }
     var showCamera by remember { mutableStateOf(false) }
     var cropTarget by remember { mutableStateOf<Bitmap?>(null) }
@@ -153,30 +144,22 @@ fun AiAssistantSheet(
     var refreshingModels by remember { mutableStateOf(false) }
     var modelRefreshNote by remember { mutableStateOf<String?>(null) }
 
-    // Capability checks for the currently selected model
     val supportsVision = remember(selectedTextModel) { NvidiaAiClient.isVisionModel(selectedTextModel) }
     val supportsReasoning = remember(selectedTextModel) { NvidiaAiClient.supportsReasoning(selectedTextModel) }
 
-    // Settings state
     var apiKeyDraft by remember { mutableStateOf(NvidiaAiClient.getApiKey(context)) }
     var showKey by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
 
-    // Gallery image picker
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             runCatching {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream)
-                }
-            }.getOrNull()?.let { bmp ->
-                pendingImage = bmp
-            }
+                context.contentResolver.openInputStream(uri)?.use { stream -> BitmapFactory.decodeStream(stream) }
+            }.getOrNull()?.let { pendingImage = it }
         }
     }
 
-    // Voice input (Android built-in SpeechRecognizer intent)
     val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
             val spoken = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
@@ -199,127 +182,42 @@ fun AiAssistantSheet(
                 selectedVisionModel = NvidiaAiClient.getVisionModel(context)
                 modelRefreshNote = "Live · ${tModels.size} active models (${vModels.size} vision)"
             } catch (e: Exception) {
-                if (!silent) {
-                    modelRefreshNote = e.message ?: "Could not refresh models"
-                }
+                if (!silent) modelRefreshNote = e.message ?: "Could not refresh models"
             } finally {
                 refreshingModels = false
             }
         }
     }
 
-    // Live auto-refresh whenever cache is stale (30 min TTL)
     LaunchedEffect(Unit) {
-        if (NvidiaAiClient.isModelCacheStale(context)) {
-            doRefreshModels(silent = true)
-        }
+        if (NvidiaAiClient.isModelCacheStale(context)) doRefreshModels(silent = true)
     }
 
-    fun persistCurrent(updated: List<AiMessage>, title: String = activeTitle) {
-        if (updated.isEmpty()) return
-        val session = AiChatSession(
-            id = activeSessionId,
-            title = title.take(80),
-            timestampMs = System.currentTimeMillis(),
-            messages = updated,
-        )
-        AiChatStore.saveSession(context, session)
+    // Track last handled request ID so reopening the sheet doesn't re-trigger an old request
+    var lastHandledRequestId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(request?.id) {
+        if (request == null || request.id == lastHandledRequestId) return@LaunchedEffect
+        lastHandledRequestId = request.id
+        val promptText = when {
+            !request.text.isNullOrBlank() -> request.text.trim()
+            request.image != null -> "Solve or explain this cropped question step-by-step."
+            else -> return@LaunchedEffect
+        }
+        view = AiSheetView.CHAT
+        AiChatController.startFreshWithPrompt(context, promptText, request.image)
+    }
+
+    LaunchedEffect(chatState.messages.size, chatState.streamingReply.length) {
+        if (chatState.messages.isNotEmpty() || chatState.streamingReply.isNotEmpty()) {
+            val target = (chatState.messages.size + if (chatState.streamingReply.isNotEmpty()) 1 else 0 - 1).coerceAtLeast(0)
+            listState.animateScrollToItem(target)
+        }
     }
 
     fun copyToClipboard(text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("AI Answer", text))
         Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
-    }
-
-    fun sendToNvidia(updatedHistory: List<AiMessage>, image: Bitmap? = null) {
-        activeJob?.cancel()
-        loading = true
-        errorText = null
-        streamingReply = ""
-        statusText = "Preparing request..."
-        activeJob = scope.launch {
-            try {
-                val reply = NvidiaAiClient.streamChat(
-                    context = context,
-                    history = updatedHistory,
-                    image = image,
-                    onStatus = { st -> statusText = st },
-                    onDelta = { partial -> streamingReply = partial },
-                )
-                streamingReply = ""
-                val finalMsgs = updatedHistory + AiMessage(isUser = false, text = reply)
-                messages = finalMsgs
-                persistCurrent(finalMsgs)
-            } catch (_: CancellationException) {
-                val partial = streamingReply.trim()
-                streamingReply = ""
-                if (partial.isNotEmpty()) {
-                    val finalMsgs = updatedHistory + AiMessage(isUser = false, text = "$partial\n\n*(Stopped)*")
-                    messages = finalMsgs
-                    persistCurrent(finalMsgs)
-                }
-            } catch (e: Exception) {
-                streamingReply = ""
-                errorText = e.message ?: "Request failed."
-                if (NvidiaAiClient.getApiKey(context).isEmpty()) {
-                    view = AiSheetView.SETTINGS
-                }
-            } finally {
-                loading = false
-                statusText = ""
-                activeJob = null
-            }
-        }
-    }
-
-    fun runImageGen(prompt: String) {
-        if (prompt.isBlank() || loading) return
-        activeJob?.cancel()
-        loading = true
-        errorText = null
-        statusText = "Generating image..."
-        activeJob = scope.launch {
-            try {
-                val bmp = NvidiaAiClient.generateImage(context, prompt) { st -> statusText = st }
-                generatedImages = generatedImages + (prompt to bmp)
-                val next = messages + AiMessage(isUser = true, text = "Generate image: $prompt") +
-                    AiMessage(isUser = false, text = "Generated image for: **$prompt**")
-                messages = next
-                persistCurrent(next)
-            } catch (_: CancellationException) {
-                // User cancelled
-            } catch (e: Exception) {
-                errorText = e.message ?: "Image generation failed."
-            } finally {
-                loading = false
-                statusText = ""
-                activeJob = null
-            }
-        }
-    }
-
-    // Start a fresh session whenever a new external request arrives
-    LaunchedEffect(request?.id) {
-        if (request == null) return@LaunchedEffect
-        activeSessionId = UUID.randomUUID().toString()
-        val promptText = when {
-            !request.text.isNullOrBlank() -> request.text.trim()
-            request.image != null -> "Solve or explain this cropped question step-by-step."
-            else -> return@LaunchedEffect
-        }
-        activeTitle = if (request.image != null) "Cropped Question" else promptText.take(60)
-        val initial = listOf(AiMessage(isUser = true, text = promptText, hasImage = request.image != null))
-        messages = initial
-        persistCurrent(initial, activeTitle)
-        view = AiSheetView.CHAT
-        sendToNvidia(initial, request.image)
-    }
-
-    LaunchedEffect(messages.size, loading) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
-        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -335,13 +233,13 @@ fun AiAssistantSheet(
                     .fillMaxHeight()
                     .fillMaxWidth(0.58f)
                     .padding(14.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .background(bg)
-                    .border(1.dp, borderColor, RoundedCornerShape(16.dp))
+                    .border(1.dp, borderColor, RoundedCornerShape(18.dp))
                     .clickable(enabled = false) {}
                     .padding(14.dp),
             ) {
-                // Header
+                // ChatGPT-style Top Bar
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -351,17 +249,12 @@ fun AiAssistantSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Icon(
-                            XnotesIcons.aiSparkle,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(20.dp),
-                        )
+                        Icon(XnotesIcons.aiSparkle, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = when (view) {
-                                AiSheetView.HISTORY -> "AI Chat History"
-                                AiSheetView.SETTINGS -> "NVIDIA AI Settings"
+                                AiSheetView.HISTORY -> "Chats"
+                                AiSheetView.SETTINGS -> "Settings"
                                 AiSheetView.CHAT -> "NVIDIA AI"
                             },
                             color = textColor,
@@ -372,19 +265,26 @@ fun AiAssistantSheet(
                         )
                     }
 
+                    // New Chat (+)
+                    IconButton(onClick = {
+                        AiChatController.newChat()
+                        view = AiSheetView.CHAT
+                    }) {
+                        Icon(XnotesIcons.plus, contentDescription = "New chat", tint = textColor, modifier = Modifier.size(20.dp))
+                    }
+                    IconButton(onClick = { view = if (view == AiSheetView.HISTORY) AiSheetView.CHAT else AiSheetView.HISTORY }) {
+                        Icon(
+                            XnotesIcons.clock,
+                            contentDescription = "Chat history",
+                            tint = if (view == AiSheetView.HISTORY) accent else textColor,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                     IconButton(onClick = { view = if (view == AiSheetView.SETTINGS) AiSheetView.CHAT else AiSheetView.SETTINGS }) {
                         Icon(
                             XnotesIcons.sliders,
                             contentDescription = "AI Settings",
                             tint = if (view == AiSheetView.SETTINGS) accent else textColor,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    IconButton(onClick = { view = if (view == AiSheetView.HISTORY) AiSheetView.CHAT else AiSheetView.HISTORY }) {
-                        Icon(
-                            XnotesIcons.clock,
-                            contentDescription = "AI History",
-                            tint = if (view == AiSheetView.HISTORY) accent else textColor,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -443,11 +343,7 @@ fun AiAssistantSheet(
                                     enabled = !refreshingModels,
                                     shape = RoundedCornerShape(8.dp),
                                 ) {
-                                    Text(
-                                        if (refreshingModels) "Updating..." else "Refresh Live",
-                                        fontSize = 11.sp,
-                                        color = accent,
-                                    )
+                                    Text(if (refreshingModels) "Updating..." else "Refresh Live", fontSize = 11.sp, color = accent)
                                 }
                             }
 
@@ -459,9 +355,7 @@ fun AiAssistantSheet(
                                 mutedColor = mutedColor,
                                 accent = accent,
                                 borderColor = borderColor,
-                                onOpen = {
-                                    if (NvidiaAiClient.isModelCacheStale(context)) doRefreshModels(silent = true)
-                                },
+                                onOpen = { if (NvidiaAiClient.isModelCacheStale(context)) doRefreshModels(silent = true) },
                                 onSelect = { m ->
                                     selectedTextModel = m
                                     NvidiaAiClient.setModel(context, m)
@@ -477,9 +371,7 @@ fun AiAssistantSheet(
                                 mutedColor = mutedColor,
                                 accent = accent,
                                 borderColor = borderColor,
-                                onOpen = {
-                                    if (NvidiaAiClient.isModelCacheStale(context)) doRefreshModels(silent = true)
-                                },
+                                onOpen = { if (NvidiaAiClient.isModelCacheStale(context)) doRefreshModels(silent = true) },
                                 onSelect = { m ->
                                     selectedVisionModel = m
                                     NvidiaAiClient.setVisionModel(context, m)
@@ -501,7 +393,6 @@ fun AiAssistantSheet(
                                 },
                             )
 
-                            // Capability-aware Reasoning Mode selector
                             Text(
                                 text = if (supportsReasoning) "Reasoning Mode" else "Reasoning Mode (not supported by current model)",
                                 color = if (supportsReasoning) textColor else mutedColor,
@@ -535,9 +426,7 @@ fun AiAssistantSheet(
                                 }
                             }
 
-                            modelRefreshNote?.let { note ->
-                                Text(note, color = mutedColor, fontSize = 11.sp)
-                            }
+                            modelRefreshNote?.let { Text(it, color = mutedColor, fontSize = 11.sp) }
 
                             Spacer(Modifier.height(4.dp))
                             Button(
@@ -545,6 +434,7 @@ fun AiAssistantSheet(
                                     NvidiaAiClient.setApiKey(context, apiKeyDraft)
                                     NvidiaAiClient.setModel(context, selectedTextModel)
                                     NvidiaAiClient.setVisionModel(context, selectedVisionModel)
+                                    NvidiaAiClient.setImageGenModel(context, selectedImageGenModel)
                                     Toast.makeText(context, "NVIDIA AI settings saved", Toast.LENGTH_SHORT).show()
                                     doRefreshModels(silent = true)
                                     view = AiSheetView.CHAT
@@ -561,11 +451,7 @@ fun AiAssistantSheet(
                     AiSheetView.HISTORY -> {
                         if (sessions.isEmpty()) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(
-                                    "No saved AI chats yet.\nSelect text or tap Ask AI to start.",
-                                    color = mutedColor,
-                                    fontSize = 13.sp,
-                                )
+                                Text("No saved chats yet.", color = mutedColor, fontSize = 13.sp)
                             }
                         } else {
                             val fmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
@@ -577,33 +463,19 @@ fun AiAssistantSheet(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(RoundedCornerShape(12.dp))
                                             .background(cardBg)
-                                            .border(1.dp, borderColor, RoundedCornerShape(10.dp))
+                                            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
                                             .clickable {
-                                                activeSessionId = s.id
-                                                activeTitle = s.title
-                                                messages = s.messages
-                                                errorText = null
+                                                AiChatController.loadSession(s)
                                                 view = AiSheetView.CHAT
                                             }
-                                            .padding(10.dp),
+                                            .padding(12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Column(Modifier.weight(1f)) {
-                                            Text(
-                                                s.title,
-                                                color = textColor,
-                                                fontWeight = FontWeight.Medium,
-                                                fontSize = 13.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                "${s.messages.size} messages · ${fmt.format(Date(s.timestampMs))}",
-                                                color = mutedColor,
-                                                fontSize = 11.sp,
-                                            )
+                                            Text(s.title, color = textColor, fontWeight = FontWeight.Medium, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("${s.messages.size} messages · ${fmt.format(Date(s.timestampMs))}", color = mutedColor, fontSize = 11.sp)
                                         }
                                         IconButton(onClick = { AiChatStore.deleteSession(context, s.id) }) {
                                             Icon(XnotesIcons.trash, contentDescription = "Delete", tint = mutedColor, modifier = Modifier.size(18.dp))
@@ -615,7 +487,7 @@ fun AiAssistantSheet(
                     }
 
                     AiSheetView.CHAT -> {
-                        // Quick live model dropdown
+                        // Model selector pill
                         ModelDropdownBox(
                             selectedModel = selectedTextModel,
                             models = textModels,
@@ -625,81 +497,70 @@ fun AiAssistantSheet(
                             accent = accent,
                             borderColor = borderColor,
                             compact = true,
-                            onOpen = {
-                                if (NvidiaAiClient.isModelCacheStale(context)) doRefreshModels(silent = true)
-                            },
+                            onOpen = { if (NvidiaAiClient.isModelCacheStale(context)) doRefreshModels(silent = true) },
                             onSelect = { m ->
                                 selectedTextModel = m
                                 NvidiaAiClient.setModel(context, m)
                             },
                         )
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(10.dp))
 
+                        // ChatGPT-style conversation feed
                         LazyColumn(
                             state = listState,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            if (messages.isEmpty() && !loading) {
+                            if (chatState.messages.isEmpty() && !chatState.isResponding) {
                                 item {
-                                    Box(
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(vertical = 28.dp),
-                                        contentAlignment = Alignment.Center,
+                                            .padding(vertical = 36.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
+                                        Icon(XnotesIcons.aiSparkle, contentDescription = null, tint = accent, modifier = Modifier.size(28.dp))
+                                        Text("What can I help with?", color = textColor, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                                         Text(
-                                            "Ask by typing, voice, image, camera, or text selection.",
+                                            "Streams in the background even if you close this panel.",
                                             color = mutedColor,
-                                            fontSize = 13.sp,
+                                            fontSize = 12.sp,
                                         )
                                     }
                                 }
                             }
 
-                            items(messages) { msg ->
-                                val isUser = msg.isUser
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(if (isUser) accent.copy(alpha = 0.14f) else cardBg)
-                                        .border(1.dp, if (isUser) accent.copy(alpha = 0.35f) else borderColor, RoundedCornerShape(12.dp))
-                                        .padding(12.dp),
-                                ) {
-                                    Row(
+                            itemsIndexed(chatState.messages) { idx, msg ->
+                                if (msg.isUser) {
+                                    // ChatGPT-style right-aligned user pill
+                                    Box(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
+                                        contentAlignment = Alignment.CenterEnd,
                                     ) {
-                                        Text(
-                                            text = if (isUser) (if (msg.hasImage) "You · Image" else "You") else "NVIDIA AI",
-                                            color = if (isUser) accent else mutedColor,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 11.sp,
-                                        )
-                                        if (!isUser) {
-                                            Icon(
-                                                XnotesIcons.copy,
-                                                contentDescription = "Copy answer",
-                                                tint = mutedColor,
-                                                modifier = Modifier
-                                                    .size(16.dp)
-                                                    .clickable { copyToClipboard(msg.text) },
-                                            )
+                                        Column(
+                                            modifier = Modifier
+                                                .widthIn(max = 360.dp)
+                                                .clip(RoundedCornerShape(18.dp))
+                                                .background(accent.copy(alpha = 0.16f))
+                                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        ) {
+                                            if (msg.hasImage) {
+                                                Text("Image attached", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                                                Spacer(Modifier.height(2.dp))
+                                            }
+                                            Text(msg.text, color = textColor, fontSize = 13.5.sp, lineHeight = 20.sp)
                                         }
                                     }
-                                    Spacer(Modifier.height(5.dp))
-                                    if (isUser) {
-                                        Text(
-                                            text = msg.text,
-                                            color = textColor,
-                                            fontSize = 13.5.sp,
-                                            lineHeight = 20.sp,
-                                        )
-                                    } else {
+                                } else {
+                                    // ChatGPT-style full-width clean AI response + action row
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 2.dp),
+                                    ) {
                                         AiRichMessage(
                                             raw = msg.text,
                                             textColor = textColor,
@@ -708,19 +569,46 @@ fun AiAssistantSheet(
                                             borderColor = borderColor,
                                             onCopyCode = { copyToClipboard(it) },
                                         )
+                                        Spacer(Modifier.height(6.dp))
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .clickable { copyToClipboard(msg.text) }
+                                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Icon(XnotesIcons.copy, contentDescription = "Copy", tint = mutedColor, modifier = Modifier.size(14.dp))
+                                                Text("Copy", color = mutedColor, fontSize = 11.sp)
+                                            }
+                                            if (idx == chatState.messages.lastIndex && !chatState.isResponding) {
+                                                Text(
+                                                    text = "Regenerate",
+                                                    color = mutedColor,
+                                                    fontSize = 11.sp,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .clickable { AiChatController.regenerateLast(context) }
+                                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
 
-                            // Generated images gallery inside chat
-                            if (generatedImages.isNotEmpty()) {
-                                items(generatedImages) { (prompt, bmp) ->
+                            if (chatState.generatedImages.isNotEmpty()) {
+                                items(chatState.generatedImages) { (prompt, bmp) ->
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
+                                            .clip(RoundedCornerShape(14.dp))
                                             .background(cardBg)
-                                            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+                                            .border(1.dp, borderColor, RoundedCornerShape(14.dp))
                                             .padding(10.dp),
                                     ) {
                                         Text("Generated · $prompt", color = mutedColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -732,27 +620,18 @@ fun AiAssistantSheet(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .heightIn(max = 260.dp)
-                                                .clip(RoundedCornerShape(8.dp)),
+                                                .clip(RoundedCornerShape(10.dp)),
                                         )
                                     }
                                 }
                             }
 
-                            // Live streaming response bubble
-                            if (loading && streamingReply.isNotEmpty()) {
+                            // Live streaming response
+                            if (chatState.isResponding && chatState.streamingReply.isNotEmpty()) {
                                 item {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(cardBg)
-                                            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                                            .padding(12.dp),
-                                    ) {
-                                        Text("NVIDIA AI · Streaming", color = accent, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
-                                        Spacer(Modifier.height(5.dp))
+                                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
                                         AiRichMessage(
-                                            raw = streamingReply,
+                                            raw = chatState.streamingReply,
                                             textColor = textColor,
                                             mutedColor = mutedColor,
                                             accent = accent,
@@ -763,37 +642,20 @@ fun AiAssistantSheet(
                                 }
                             }
 
-                            if (loading) {
+                            if (chatState.isResponding) {
                                 item {
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(8.dp),
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        ) {
-                                            CircularProgressIndicator(
-                                                color = accent,
-                                                strokeWidth = 2.dp,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                            Text(statusText.ifBlank { "Thinking..." }, color = mutedColor, fontSize = 12.5.sp)
-                                        }
-                                        OutlinedButton(
-                                            onClick = { activeJob?.cancel() },
-                                            shape = RoundedCornerShape(8.dp),
-                                        ) {
-                                            Text("Stop", color = palette.danger.toComposeColor(), fontSize = 11.5.sp)
-                                        }
+                                        CircularProgressIndicator(color = accent, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                                        Text(chatState.statusText.ifBlank { "Thinking..." }, color = mutedColor, fontSize = 12.sp)
                                     }
                                 }
                             }
 
-                            errorText?.let { err ->
+                            chatState.errorText?.let { err ->
                                 item {
                                     Text(
                                         text = err,
@@ -809,15 +671,50 @@ fun AiAssistantSheet(
                             }
                         }
 
-                        // Attached image preview with Crop & Remove actions
+                        // Queued messages strip (when user sends follow-ups while AI is streaming)
+                        if (chatState.queue.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                chatState.queue.forEachIndexed { i, q ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(cardBg)
+                                            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "Queued #${i + 1} · ${q.text}",
+                                            color = mutedColor,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Icon(
+                                            XnotesIcons.close,
+                                            contentDescription = "Cancel queued",
+                                            tint = mutedColor,
+                                            modifier = Modifier
+                                                .size(15.dp)
+                                                .clickable { AiChatController.removeFromQueue(q.id) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Attached image preview
                         pendingImage?.let { bmp ->
                             Spacer(Modifier.height(6.dp))
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(cardBg)
-                                    .border(1.dp, borderColor, RoundedCornerShape(10.dp))
+                                    .border(1.dp, borderColor, RoundedCornerShape(12.dp))
                                     .padding(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -826,142 +723,151 @@ fun AiAssistantSheet(
                                     bitmap = bmp.asImageBitmap(),
                                     contentDescription = "Attached image",
                                     contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(6.dp)),
+                                    modifier = Modifier.size(42.dp).clip(RoundedCornerShape(6.dp)),
                                 )
                                 Text(
-                                    text = if (supportsVision) "Image attached" else "Switch to a [Vision] model to send image",
+                                    text = if (supportsVision) "Image ready" else "Select a [Vision] model for images",
                                     color = if (supportsVision) textColor else mutedColor,
                                     fontSize = 12.sp,
                                     modifier = Modifier.weight(1f),
                                 )
-                                IconButton(onClick = { cropTarget = bmp }, modifier = Modifier.size(32.dp)) {
-                                    Icon(XnotesIcons.crop, contentDescription = "Crop image", tint = accent, modifier = Modifier.size(18.dp))
+                                IconButton(onClick = { cropTarget = bmp }, modifier = Modifier.size(30.dp)) {
+                                    Icon(XnotesIcons.crop, contentDescription = "Crop", tint = accent, modifier = Modifier.size(17.dp))
                                 }
-                                IconButton(onClick = { pendingImage = null }, modifier = Modifier.size(32.dp)) {
-                                    Icon(XnotesIcons.close, contentDescription = "Remove image", tint = mutedColor, modifier = Modifier.size(18.dp))
+                                IconButton(onClick = { pendingImage = null }, modifier = Modifier.size(30.dp)) {
+                                    Icon(XnotesIcons.close, contentDescription = "Remove", tint = mutedColor, modifier = Modifier.size(17.dp))
                                 }
                             }
                         }
 
                         Spacer(Modifier.height(8.dp))
 
-                        // Capability-aware action strip: Image, In-App Camera, Voice
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            // Gallery Image — grayed out when selected model is text-only
-                            IconButton(
-                                onClick = { imagePicker.launch("image/*") },
-                                enabled = supportsVision && !loading,
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .alpha(if (supportsVision) 1f else 0.32f),
-                            ) {
-                                Icon(XnotesIcons.image, contentDescription = "Attach image", tint = textColor, modifier = Modifier.size(19.dp))
-                            }
-
-                            // In-App Camera — grayed out when selected model is text-only
-                            IconButton(
-                                onClick = { showCamera = true },
-                                enabled = supportsVision && !loading,
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .alpha(if (supportsVision) 1f else 0.32f),
-                            ) {
-                                Icon(XnotesIcons.camera, contentDescription = "In-app camera", tint = textColor, modifier = Modifier.size(19.dp))
-                            }
-
-                            // Voice Input (Speech-to-Text) — always active
-                            IconButton(
-                                onClick = {
-                                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your question")
-                                    }
-                                    runCatching { voiceLauncher.launch(intent) }.onFailure {
-                                        Toast.makeText(context, "Voice input unavailable on this device", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                enabled = !loading,
-                                modifier = Modifier.size(34.dp),
-                            ) {
-                                Icon(XnotesIcons.mic, contentDescription = "Voice input", tint = textColor, modifier = Modifier.size(19.dp))
-                            }
-
-                            // Generate Image (NVIDIA GenAI) — uses inputText as prompt
-                            OutlinedButton(
-                                onClick = {
-                                    val p = inputText.trim()
-                                    if (p.isEmpty()) {
-                                        Toast.makeText(context, "Type an image prompt first", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        inputText = ""
-                                        runImageGen(p)
-                                    }
-                                },
-                                enabled = !loading,
-                                shape = RoundedCornerShape(8.dp),
-                            ) {
-                                Text("Gen Image", color = accent, fontSize = 11.sp)
-                            }
-
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                text = if (supportsVision) "Vision" else "Text-only",
-                                color = if (supportsVision) accent else mutedColor,
-                                fontSize = 11.sp,
-                            )
-                        }
-
-                        Spacer(Modifier.height(4.dp))
-
-                        // Follow-up input row
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        // ChatGPT-style Rounded Composer Card
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(cardBg)
+                                .border(1.dp, borderColor, RoundedCornerShape(20.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                         ) {
                             OutlinedTextField(
                                 value = inputText,
                                 onValueChange = { inputText = it },
-                                placeholder = { Text("Ask a question...", fontSize = 13.sp) },
+                                placeholder = {
+                                    Text(
+                                        if (chatState.isResponding) "Queue next message..." else "Message NVIDIA AI...",
+                                        fontSize = 13.sp,
+                                    )
+                                },
                                 singleLine = false,
-                                maxLines = 3,
+                                maxLines = 4,
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedTextColor = textColor,
                                     unfocusedTextColor = textColor,
-                                    focusedBorderColor = accent,
-                                    unfocusedBorderColor = borderColor,
+                                    focusedBorderColor = Color.Transparent,
+                                    unfocusedBorderColor = Color.Transparent,
                                 ),
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                             )
-                            Button(
-                                onClick = {
-                                    val img = if (supportsVision) pendingImage else null
-                                    val q = inputText.trim().ifBlank {
-                                        if (img != null) "Solve or explain this image step-by-step." else ""
-                                    }
-                                    if (q.isEmpty() || loading) return@Button
-                                    inputText = ""
-                                    pendingImage = null
-                                    if (messages.isEmpty()) {
-                                        activeSessionId = UUID.randomUUID().toString()
-                                        activeTitle = q.take(60)
-                                    }
-                                    val next = messages + AiMessage(isUser = true, text = q, hasImage = img != null)
-                                    messages = next
-                                    persistCurrent(next)
-                                    sendToNvidia(next, image = img)
-                                },
-                                enabled = !loading && (inputText.isNotBlank() || (supportsVision && pendingImage != null)),
-                                colors = ButtonDefaults.buttonColors(containerColor = accent),
-                                shape = RoundedCornerShape(10.dp),
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                Text("Send", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                IconButton(
+                                    onClick = { imagePicker.launch("image/*") },
+                                    enabled = supportsVision,
+                                    modifier = Modifier.size(34.dp).alpha(if (supportsVision) 1f else 0.32f),
+                                ) {
+                                    Icon(XnotesIcons.image, contentDescription = "Attach image", tint = textColor, modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
+                                    onClick = { showCamera = true },
+                                    enabled = supportsVision,
+                                    modifier = Modifier.size(34.dp).alpha(if (supportsVision) 1f else 0.32f),
+                                ) {
+                                    Icon(XnotesIcons.camera, contentDescription = "In-app camera", tint = textColor, modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your question")
+                                        }
+                                        runCatching { voiceLauncher.launch(intent) }.onFailure {
+                                            Toast.makeText(context, "Voice input unavailable", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(XnotesIcons.mic, contentDescription = "Voice input", tint = textColor, modifier = Modifier.size(18.dp))
+                                }
+                                Text(
+                                    text = "Gen Image",
+                                    color = accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = !chatState.isResponding) {
+                                            val p = inputText.trim()
+                                            if (p.isEmpty()) {
+                                                Toast.makeText(context, "Type an image prompt first", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                inputText = ""
+                                                AiChatController.generateImage(context, p)
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                )
+
+                                Spacer(Modifier.weight(1f))
+
+                                if (chatState.isResponding) {
+                                    // Stop button
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.danger.toComposeColor())
+                                            .clickable { AiChatController.stopGenerating() },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(Color.White),
+                                        )
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                }
+
+                                // Send / Queue button
+                                val canSend = inputText.isNotBlank() || (supportsVision && pendingImage != null)
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(if (canSend) accent else borderColor)
+                                        .clickable(enabled = canSend) {
+                                            val img = if (supportsVision) pendingImage else null
+                                            val q = inputText.trim()
+                                            inputText = ""
+                                            pendingImage = null
+                                            AiChatController.sendOrQueue(context, q, img)
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = if (chatState.isResponding) "Queue" else "Send",
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
                             }
                         }
                     }
@@ -969,7 +875,6 @@ fun AiAssistantSheet(
             }
         }
 
-        // Full-screen In-App Camera overlay -> hands photo straight to Crop overlay
         if (showCamera) {
             AiCameraOverlay(
                 onCaptured = { bmp ->
@@ -980,7 +885,6 @@ fun AiAssistantSheet(
             )
         }
 
-        // Full-screen Crop overlay for camera or gallery image
         cropTarget?.let { target ->
             AiCropOverlay(
                 frame = target,
@@ -1014,9 +918,9 @@ private fun ModelDropdownBox(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(cardBg)
-                .border(1.dp, if (expanded) accent else borderColor, RoundedCornerShape(10.dp))
+                .border(1.dp, if (expanded) accent else borderColor, RoundedCornerShape(12.dp))
                 .clickable {
                     onOpen()
                     expanded = true
@@ -1048,20 +952,13 @@ private fun ModelDropdownBox(
                 )
             }
             Spacer(Modifier.width(6.dp))
-            Icon(
-                XnotesIcons.chevronDown,
-                contentDescription = "Select model",
-                tint = mutedColor,
-                modifier = Modifier.size(16.dp),
-            )
+            Icon(XnotesIcons.chevronDown, contentDescription = "Select model", tint = mutedColor, modifier = Modifier.size(16.dp))
         }
 
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            modifier = Modifier
-                .heightIn(max = 340.dp)
-                .background(cardBg),
+            modifier = Modifier.heightIn(max = 340.dp).background(cardBg),
         ) {
             models.forEach { modelId ->
                 val isSelected = modelId == selectedModel
@@ -1082,20 +979,10 @@ private fun ModelDropdownBox(
                                 modifier = Modifier.weight(1f, fill = false),
                             )
                             if (isVision) {
-                                Text(
-                                    text = "Vision",
-                                    color = accent,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Medium,
-                                )
+                                Text("Vision", color = accent, fontSize = 10.sp, fontWeight = FontWeight.Medium)
                             }
                             if (isSelected) {
-                                Icon(
-                                    XnotesIcons.check,
-                                    contentDescription = null,
-                                    tint = accent,
-                                    modifier = Modifier.size(14.dp),
-                                )
+                                Icon(XnotesIcons.check, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
                             }
                         }
                     },
