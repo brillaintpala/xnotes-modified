@@ -74,6 +74,8 @@ import com.xnotes.platform.NvidiaAiClient
 import com.xnotes.ui.icons.XnotesIcons
 import com.xnotes.ui.theme.LocalPalette
 import com.xnotes.ui.theme.toComposeColor
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -130,7 +132,11 @@ fun AiAssistantSheet(
     var messages by remember { mutableStateOf<List<AiMessage>>(emptyList()) }
     var inputText by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf("") }
+    var streamingReply by remember { mutableStateOf("") }
+    var activeJob by remember { mutableStateOf<Job?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var generatedImages by remember { mutableStateOf<List<Pair<String, Bitmap>>>(emptyList()) }
 
     // Attached image + in-app camera / crop state
     var pendingImage by remember { mutableStateOf<Bitmap?>(null) }
@@ -142,11 +148,14 @@ fun AiAssistantSheet(
     var visionModels by remember { mutableStateOf(NvidiaAiClient.getCachedVisionModels(context)) }
     var selectedTextModel by remember { mutableStateOf(NvidiaAiClient.getModel(context)) }
     var selectedVisionModel by remember { mutableStateOf(NvidiaAiClient.getVisionModel(context)) }
+    var selectedImageGenModel by remember { mutableStateOf(NvidiaAiClient.getImageGenModel(context)) }
+    var reasoningMode by remember { mutableStateOf(NvidiaAiClient.getReasoningMode(context)) }
     var refreshingModels by remember { mutableStateOf(false) }
     var modelRefreshNote by remember { mutableStateOf<String?>(null) }
 
-    // Capability check for the currently selected model
+    // Capability checks for the currently selected model
     val supportsVision = remember(selectedTextModel) { NvidiaAiClient.isVisionModel(selectedTextModel) }
+    val supportsReasoning = remember(selectedTextModel) { NvidiaAiClient.supportsReasoning(selectedTextModel) }
 
     // Settings state
     var apiKeyDraft by remember { mutableStateOf(NvidiaAiClient.getApiKey(context)) }
@@ -224,21 +233,68 @@ fun AiAssistantSheet(
     }
 
     fun sendToNvidia(updatedHistory: List<AiMessage>, image: Bitmap? = null) {
+        activeJob?.cancel()
         loading = true
         errorText = null
-        scope.launch {
+        streamingReply = ""
+        statusText = "Preparing request..."
+        activeJob = scope.launch {
             try {
-                val reply = NvidiaAiClient.chat(context, updatedHistory, image)
+                val reply = NvidiaAiClient.streamChat(
+                    context = context,
+                    history = updatedHistory,
+                    image = image,
+                    onStatus = { st -> statusText = st },
+                    onDelta = { partial -> streamingReply = partial },
+                )
+                streamingReply = ""
                 val finalMsgs = updatedHistory + AiMessage(isUser = false, text = reply)
                 messages = finalMsgs
                 persistCurrent(finalMsgs)
+            } catch (_: CancellationException) {
+                val partial = streamingReply.trim()
+                streamingReply = ""
+                if (partial.isNotEmpty()) {
+                    val finalMsgs = updatedHistory + AiMessage(isUser = false, text = "$partial\n\n*(Stopped)*")
+                    messages = finalMsgs
+                    persistCurrent(finalMsgs)
+                }
             } catch (e: Exception) {
+                streamingReply = ""
                 errorText = e.message ?: "Request failed."
                 if (NvidiaAiClient.getApiKey(context).isEmpty()) {
                     view = AiSheetView.SETTINGS
                 }
             } finally {
                 loading = false
+                statusText = ""
+                activeJob = null
+            }
+        }
+    }
+
+    fun runImageGen(prompt: String) {
+        if (prompt.isBlank() || loading) return
+        activeJob?.cancel()
+        loading = true
+        errorText = null
+        statusText = "Generating image..."
+        activeJob = scope.launch {
+            try {
+                val bmp = NvidiaAiClient.generateImage(context, prompt) { st -> statusText = st }
+                generatedImages = generatedImages + (prompt to bmp)
+                val next = messages + AiMessage(isUser = true, text = "Generate image: $prompt") +
+                    AiMessage(isUser = false, text = "Generated image for: **$prompt**")
+                messages = next
+                persistCurrent(next)
+            } catch (_: CancellationException) {
+                // User cancelled
+            } catch (e: Exception) {
+                errorText = e.message ?: "Image generation failed."
+            } finally {
+                loading = false
+                statusText = ""
+                activeJob = null
             }
         }
     }
@@ -430,6 +486,55 @@ fun AiAssistantSheet(
                                 },
                             )
 
+                            Text("Image Generation Model (GenAI)", color = textColor, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                            ModelDropdownBox(
+                                selectedModel = selectedImageGenModel,
+                                models = NvidiaAiClient.IMAGE_GEN_MODELS,
+                                cardBg = cardBg,
+                                textColor = textColor,
+                                mutedColor = mutedColor,
+                                accent = accent,
+                                borderColor = borderColor,
+                                onSelect = { m ->
+                                    selectedImageGenModel = m
+                                    NvidiaAiClient.setImageGenModel(context, m)
+                                },
+                            )
+
+                            // Capability-aware Reasoning Mode selector
+                            Text(
+                                text = if (supportsReasoning) "Reasoning Mode" else "Reasoning Mode (not supported by current model)",
+                                color = if (supportsReasoning) textColor else mutedColor,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 13.sp,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .alpha(if (supportsReasoning) 1f else 0.4f),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                listOf("off" to "Off", "low" to "Low", "high" to "High").forEach { (mode, label) ->
+                                    val selected = reasoningMode == mode
+                                    OutlinedButton(
+                                        onClick = {
+                                            reasoningMode = mode
+                                            NvidiaAiClient.setReasoningMode(context, mode)
+                                        },
+                                        enabled = supportsReasoning,
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            color = if (selected) accent else textColor,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                            fontSize = 12.sp,
+                                        )
+                                    }
+                                }
+                            }
+
                             modelRefreshNote?.let { note ->
                                 Text(note, color = mutedColor, fontSize = 11.sp)
                             }
@@ -607,6 +712,57 @@ fun AiAssistantSheet(
                                 }
                             }
 
+                            // Generated images gallery inside chat
+                            if (generatedImages.isNotEmpty()) {
+                                items(generatedImages) { (prompt, bmp) ->
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(cardBg)
+                                            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+                                            .padding(10.dp),
+                                    ) {
+                                        Text("Generated · $prompt", color = mutedColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Spacer(Modifier.height(6.dp))
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = prompt,
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 260.dp)
+                                                .clip(RoundedCornerShape(8.dp)),
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Live streaming response bubble
+                            if (loading && streamingReply.isNotEmpty()) {
+                                item {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(cardBg)
+                                            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                            .padding(12.dp),
+                                    ) {
+                                        Text("NVIDIA AI · Streaming", color = accent, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
+                                        Spacer(Modifier.height(5.dp))
+                                        AiRichMessage(
+                                            raw = streamingReply,
+                                            textColor = textColor,
+                                            mutedColor = mutedColor,
+                                            accent = accent,
+                                            borderColor = borderColor,
+                                            onCopyCode = { copyToClipboard(it) },
+                                        )
+                                    }
+                                }
+                            }
+
                             if (loading) {
                                 item {
                                     Row(
@@ -614,14 +770,25 @@ fun AiAssistantSheet(
                                             .fillMaxWidth()
                                             .padding(8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
-                                        CircularProgressIndicator(
-                                            color = accent,
-                                            strokeWidth = 2.dp,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        Text("Thinking...", color = mutedColor, fontSize = 13.sp)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            CircularProgressIndicator(
+                                                color = accent,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Text(statusText.ifBlank { "Thinking..." }, color = mutedColor, fontSize = 12.5.sp)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { activeJob?.cancel() },
+                                            shape = RoundedCornerShape(8.dp),
+                                        ) {
+                                            Text("Stop", color = palette.danger.toComposeColor(), fontSize = 11.5.sp)
+                                        }
                                     }
                                 }
                             }
@@ -725,9 +892,26 @@ fun AiAssistantSheet(
                                 Icon(XnotesIcons.mic, contentDescription = "Voice input", tint = textColor, modifier = Modifier.size(19.dp))
                             }
 
+                            // Generate Image (NVIDIA GenAI) — uses inputText as prompt
+                            OutlinedButton(
+                                onClick = {
+                                    val p = inputText.trim()
+                                    if (p.isEmpty()) {
+                                        Toast.makeText(context, "Type an image prompt first", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        inputText = ""
+                                        runImageGen(p)
+                                    }
+                                },
+                                enabled = !loading,
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Text("Gen Image", color = accent, fontSize = 11.sp)
+                            }
+
                             Spacer(Modifier.weight(1f))
                             Text(
-                                text = if (supportsVision) "Vision enabled" else "Text-only model",
+                                text = if (supportsVision) "Vision" else "Text-only",
                                 color = if (supportsVision) accent else mutedColor,
                                 fontSize = 11.sp,
                             )
