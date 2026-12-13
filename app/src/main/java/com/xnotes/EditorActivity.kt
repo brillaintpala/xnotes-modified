@@ -1167,6 +1167,7 @@ private fun EditorScreen(
                 }
             }
 
+            var splitPickerPane by remember { mutableStateOf<Editor?>(null) }
             val actions = PaneActions(
                 fullscreen = fullscreen,
                 onToggleFullscreen = onToggleFullscreen,
@@ -1179,6 +1180,7 @@ private fun EditorScreen(
                     if (tabs.enabled) tabs.separatePane(pane)
                     else guarded(pane) { tabs.tabIn(pane)?.let { tabs.close(listOf(it.id)) } }
                 },
+                onOpenSplitPicker = { pane -> splitPickerPane = pane },
                 onInsertImage = { pane, at ->
                     pendingInsert = PendingInsert(pane, at)
                     insertImageLauncher.launch(arrayOf("image/*"))
@@ -1274,6 +1276,24 @@ private fun EditorScreen(
                             onImportCodeTheme = importCodeTheme,
                             onImportFont = importFont,
                             onBackup = backup,
+                        )
+                    }
+                    splitPickerPane?.let { pane ->
+                        val curUri = pane.currentUri
+                        com.xnotes.ui.SplitNotePickerDialog(
+                            editor = editor,
+                            currentUri = curUri,
+                            onPick = { pickedUri ->
+                                splitPickerPane = null
+                                if (tabs.enabled) {
+                                    tabs.openBeside(pickedUri)
+                                } else if (curUri != null) {
+                                    openSplit(curUri, pickedUri)
+                                } else {
+                                    openTreeFile(pickedUri)
+                                }
+                            },
+                            onDismiss = { splitPickerPane = null },
                         )
                     }
                 }
@@ -1504,6 +1524,8 @@ private class PaneActions(
     val onOpenBackstage: () -> Unit,
     /** Close just this pane, leaving the other one to fill the window. */
     val onClosePane: (Editor) -> Unit,
+    /** Open the note picker to launch a second note side-by-side in split screen. */
+    val onOpenSplitPicker: (Editor) -> Unit,
     val onInsertImage: (Editor, com.xnotes.core.geometry.Pt?) -> Unit,
     val onInsertCanvasImage: (Editor, com.xnotes.core.geometry.Pt?) -> Unit,
     /** Take a photo with the camera app and place it like an inserted picture, on the canvas when [Editor.canvasOpen]. */
@@ -1691,6 +1713,7 @@ private fun PaneBar(editor: Editor, actions: PaneActions, closable: Boolean) {
                 onOpenBackstage = actions.onOpenBackstage,
                 onInsertImage = { actions.onInsertCanvasImage(editor, null) },
                 onClosePane = onClose,
+                onOpenSplitPicker = { actions.onOpenSplitPicker(editor) },
                 onInsertAudio = { actions.onInsertAudio(editor) },
                 onRecordAudio = { actions.onRecordAudio(editor) },
                 onTakePhoto = { actions.onTakePhoto(editor) },
@@ -1707,6 +1730,7 @@ private fun PaneBar(editor: Editor, actions: PaneActions, closable: Boolean) {
                 onInsertImage = { actions.onInsertImage(editor, null) },
                 onAddStickers = actions.onAddStickers,
                 onClosePane = onClose,
+                onOpenSplitPicker = { actions.onOpenSplitPicker(editor) },
                 onImportTemplate = actions.onImportTemplate,
                 onInsertAudio = { actions.onInsertAudio(editor) },
                 onRecordAudio = { actions.onRecordAudio(editor) },

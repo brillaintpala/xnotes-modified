@@ -52,6 +52,7 @@ fun InfiniteToolbar(
     onOpenBackstage: () -> Unit,
     onInsertImage: () -> Unit = {},
     onClosePane: (() -> Unit)? = null,
+    onOpenSplitPicker: (() -> Unit)? = null,
     onInsertAudio: () -> Unit = {},
     onRecordAudio: () -> Unit = {},
     onTakePhoto: () -> Unit = {},
@@ -85,6 +86,10 @@ fun InfiniteToolbar(
     // Pinned outside the scrolling strip, so closing a split pane is always one tap away.
     ToolbarFrame(
         trailing = {
+            onOpenSplitPicker?.let {
+                ToolbarIcon(XnotesIcons.plus, "Split screen") { it() }
+                BarEndGap()
+            }
             onClosePane?.let {
                 ClosePaneButton(it)
                 BarEndGap()

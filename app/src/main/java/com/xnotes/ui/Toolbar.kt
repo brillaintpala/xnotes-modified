@@ -83,6 +83,7 @@ fun Toolbar(
     onInsertImage: () -> Unit,
     onAddStickers: () -> Unit,
     onClosePane: (() -> Unit)? = null,
+    onOpenSplitPicker: (() -> Unit)? = null,
     onImportTemplate: () -> Unit = {},
     onInsertAudio: () -> Unit = {},
     onRecordAudio: () -> Unit = {},
@@ -114,6 +115,10 @@ fun Toolbar(
     // Pinned outside the scrolling strip, so closing a split pane is always one tap away.
     ToolbarFrame(
         trailing = {
+            onOpenSplitPicker?.let {
+                ToolbarIcon(XnotesIcons.plus, "Split screen") { it() }
+                BarEndGap()
+            }
             onClosePane?.let {
                 ClosePaneButton(it)
                 BarEndGap()

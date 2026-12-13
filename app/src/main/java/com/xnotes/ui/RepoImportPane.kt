@@ -73,8 +73,7 @@ import kotlinx.coroutines.launch
 internal enum class RepoImportTab { GITHUB, WEB, DOWNLOADS }
 
 private const val ANNAS_ARCHIVE_URL = "https://annas-archive.gl/"
-private const val ZLIB_URL = "https://z-lib.gd/"
-private val ALLOWED_BROWSE_HOSTS = listOf("annas-archive.gl", "z-lib.gd")
+private val ALLOWED_BROWSE_HOSTS = listOf("annas-archive.gl")
 
 private fun isAllowedBrowseHost(host: String?): Boolean {
     val h = host?.lowercase() ?: return false
@@ -408,24 +407,16 @@ private fun PullFromWebTab(
     val onAccentColor = palette.onAccent.toComposeColor()
 
     Column(Modifier.fillMaxSize()) {
-        // Site switcher bar: Anna's Archive | Z-Lib | Back | Reload
+        // Site bar: Anna's Archive | Back
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            val onAnnas = currentUrl.contains("annas-archive.gl", ignoreCase = true)
-            val onZlib = currentUrl.contains("z-lib.gd", ignoreCase = true)
-
-            TabChip("Anna's Archive", onAnnas, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
+            TabChip("Anna's Archive", true, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
                 bannerMsg = null
                 currentUrl = ANNAS_ARCHIVE_URL
                 webViewRef?.loadUrl(ANNAS_ARCHIVE_URL)
-            }
-            TabChip("Z-Lib", onZlib, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
-                bannerMsg = null
-                currentUrl = ZLIB_URL
-                webViewRef?.loadUrl(ZLIB_URL)
             }
             Spacer(Modifier.weight(1f))
             IconButton(onClick = { if (webViewRef?.canGoBack() == true) webViewRef?.goBack() }) {
@@ -479,7 +470,7 @@ private fun PullFromWebTab(
                                 onDownloadStarted()
                                 return true
                             }
-                            bannerMsg = "Blocked: only annas-archive.gl and z-lib.gd are allowed."
+                            bannerMsg = "Blocked: only annas-archive.gl is allowed."
                             return true
                         }
                     }
