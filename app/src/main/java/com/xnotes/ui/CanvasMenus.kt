@@ -728,7 +728,6 @@ fun PdfSelectionMenu(editor: Editor) {
                 .padding(horizontal = BAR_END),
         ) {
             ActionIcon(XnotesIcons.copy, stringResource(R.string.copy), shortcut = Keys.COPY) { editor.copyPdfText() }
-            ActionIcon(XnotesIcons.aiSparkle, "Ask AI") { editor.askAiPdfText() }
             for ((type, icon, label) in marks) {
                 ActionIcon(icon, stringResource(label)) { editor.markPdfSelection(type) }
             }

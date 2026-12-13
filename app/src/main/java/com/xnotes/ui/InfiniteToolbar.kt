@@ -53,8 +53,6 @@ fun InfiniteToolbar(
     onInsertImage: () -> Unit = {},
     onClosePane: (() -> Unit)? = null,
     onOpenSplitPicker: (() -> Unit)? = null,
-    onAskAiCrop: (() -> Unit)? = null,
-    onOpenAiHistory: (() -> Unit)? = null,
     onInsertAudio: () -> Unit = {},
     onRecordAudio: () -> Unit = {},
     onTakePhoto: () -> Unit = {},
@@ -88,12 +86,6 @@ fun InfiniteToolbar(
     // Pinned outside the scrolling strip, so closing a split pane is always one tap away.
     ToolbarFrame(
         trailing = {
-            onAskAiCrop?.let {
-                ToolbarIcon(XnotesIcons.aiSparkle, "Ask AI (Crop)") { it() }
-            }
-            onOpenAiHistory?.let {
-                ToolbarIcon(XnotesIcons.clock, "Past AI Chats") { it() }
-            }
             onOpenSplitPicker?.let {
                 ToolbarIcon(XnotesIcons.plus, "Split screen") { it() }
                 BarEndGap()

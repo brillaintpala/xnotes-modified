@@ -1168,41 +1168,6 @@ private fun EditorScreen(
             }
 
             var splitPickerPane by remember { mutableStateOf<Editor?>(null) }
-            var aiSheetOpen by remember { mutableStateOf(false) }
-            var aiHistoryMode by remember { mutableStateOf(false) }
-            var aiRequest by remember { mutableStateOf<com.xnotes.ui.AiRequest?>(null) }
-            var aiCropFrame by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
-
-            val openAiWithText: (String) -> Unit = { txt ->
-                aiHistoryMode = false
-                aiRequest = com.xnotes.ui.AiRequest(text = txt)
-                aiSheetOpen = true
-            }
-            SideEffect {
-                editor.onAskAiText = openAiWithText
-                editor.secondary?.onAskAiText = openAiWithText
-            }
-
-            fun captureFrameForAi() {
-                val act = context as? android.app.Activity ?: return
-                val win = act.window ?: return
-                val decor = win.decorView
-                if (decor.width <= 0 || decor.height <= 0) return
-                val bmp = android.graphics.Bitmap.createBitmap(decor.width, decor.height, android.graphics.Bitmap.Config.ARGB_8888)
-                runCatching {
-                    android.view.PixelCopy.request(
-                        win,
-                        bmp,
-                        { result ->
-                            if (result == android.view.PixelCopy.SUCCESS) {
-                                aiCropFrame = bmp
-                            }
-                        },
-                        android.os.Handler(android.os.Looper.getMainLooper()),
-                    )
-                }
-            }
-
             val actions = PaneActions(
                 fullscreen = fullscreen,
                 onToggleFullscreen = onToggleFullscreen,
@@ -1216,12 +1181,6 @@ private fun EditorScreen(
                     else guarded(pane) { tabs.tabIn(pane)?.let { tabs.close(listOf(it.id)) } }
                 },
                 onOpenSplitPicker = { pane -> splitPickerPane = pane },
-                onAskAiCrop = { captureFrameForAi() },
-                onOpenAiHistory = {
-                    aiHistoryMode = true
-                    aiRequest = null
-                    aiSheetOpen = true
-                },
                 onInsertImage = { pane, at ->
                     pendingInsert = PendingInsert(pane, at)
                     insertImageLauncher.launch(arrayOf("image/*"))
@@ -1335,25 +1294,6 @@ private fun EditorScreen(
                                 }
                             },
                             onDismiss = { splitPickerPane = null },
-                        )
-                    }
-                    aiCropFrame?.let { frame ->
-                        com.xnotes.ui.AiCropOverlay(
-                            frame = frame,
-                            onConfirm = { cropped ->
-                                aiCropFrame = null
-                                aiHistoryMode = false
-                                aiRequest = com.xnotes.ui.AiRequest(image = cropped)
-                                aiSheetOpen = true
-                            },
-                            onCancel = { aiCropFrame = null },
-                        )
-                    }
-                    if (aiSheetOpen) {
-                        com.xnotes.ui.AiAssistantSheet(
-                            request = aiRequest,
-                            showHistoryInitially = aiHistoryMode,
-                            onDismiss = { aiSheetOpen = false },
                         )
                     }
                 }
@@ -1586,10 +1526,6 @@ private class PaneActions(
     val onClosePane: (Editor) -> Unit,
     /** Open the note picker to launch a second note side-by-side in split screen. */
     val onOpenSplitPicker: (Editor) -> Unit,
-    /** Capture current app frame and crop a question for Google AI. */
-    val onAskAiCrop: () -> Unit,
-    /** Open read-only past Google AI chats. */
-    val onOpenAiHistory: () -> Unit,
     val onInsertImage: (Editor, com.xnotes.core.geometry.Pt?) -> Unit,
     val onInsertCanvasImage: (Editor, com.xnotes.core.geometry.Pt?) -> Unit,
     /** Take a photo with the camera app and place it like an inserted picture, on the canvas when [Editor.canvasOpen]. */
@@ -1778,8 +1714,6 @@ private fun PaneBar(editor: Editor, actions: PaneActions, closable: Boolean) {
                 onInsertImage = { actions.onInsertCanvasImage(editor, null) },
                 onClosePane = onClose,
                 onOpenSplitPicker = { actions.onOpenSplitPicker(editor) },
-                onAskAiCrop = actions.onAskAiCrop,
-                onOpenAiHistory = actions.onOpenAiHistory,
                 onInsertAudio = { actions.onInsertAudio(editor) },
                 onRecordAudio = { actions.onRecordAudio(editor) },
                 onTakePhoto = { actions.onTakePhoto(editor) },
@@ -1797,8 +1731,6 @@ private fun PaneBar(editor: Editor, actions: PaneActions, closable: Boolean) {
                 onAddStickers = actions.onAddStickers,
                 onClosePane = onClose,
                 onOpenSplitPicker = { actions.onOpenSplitPicker(editor) },
-                onAskAiCrop = actions.onAskAiCrop,
-                onOpenAiHistory = actions.onOpenAiHistory,
                 onImportTemplate = actions.onImportTemplate,
                 onInsertAudio = { actions.onInsertAudio(editor) },
                 onRecordAudio = { actions.onRecordAudio(editor) },
