@@ -35,7 +35,14 @@ jobs:
         run: chmod +x gradlew
 
       - name: Run Unit Tests & Build Lite Release APK
-        run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
+        run: |
+          set -o pipefail
+          ./gradlew testDebugUnitTest assembleRelease --no-daemon 2>&1 | tee gradle_build.log || {
+            grep -E "^e: |FAILURE:|Exception|Error" gradle_build.log | tail -n 20 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          }
 
       - name: Prepare Release APK
         run: cp app/build/outputs/apk/release/app-release.apk Notepad-Lite-com.zui.notes.apk
