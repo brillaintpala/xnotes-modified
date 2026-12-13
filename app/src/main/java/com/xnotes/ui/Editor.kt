@@ -1564,6 +1564,18 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         }
     }
 
+    /** Callback wired by EditorActivity to send selected PDF text to the free Google AI assistant. */
+    var onAskAiText: ((String) -> Unit)? = null
+
+    /** Sends the currently selected PDF text straight to the AI assistant. */
+    fun askAiPdfText() {
+        withPdfSelectionText { text ->
+            val clean = text.trim()
+            if (clean.isNotEmpty()) onAskAiText?.invoke(clean)
+        }
+        pdfText.clear()
+    }
+
     /** Copies the PDF text selection, raw: the PDF's own order, line breaks and hyphens. */
     fun copyPdfText() {
         withPdfSelectionText { text ->
