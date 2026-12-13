@@ -491,7 +491,7 @@ private fun BackstageSidebar(modifier: Modifier, nav: SidebarNav, onCollapse: ()
         ) {
             val onXnotesTap = rememberTripleTap { nav.onSelectView(BackstageView.REPO_IMPORT) }
             Text(
-                "xnotes",
+                "Notepad",
                 color = palette.text.toComposeColor(),
                 fontWeight = FontWeight.Bold,
                 fontSize = 18.sp,
@@ -960,7 +960,7 @@ private fun ExplorerSection(
                     }
                     Spacer(Modifier.width(4.dp))
                     Text(
-                        "xnotes",
+                        "Notepad",
                         color = palette.text.toComposeColor(),
                         fontWeight = FontWeight.Bold,
                         fontSize = 20.sp,
@@ -972,8 +972,12 @@ private fun ExplorerSection(
                     )
                 }
                 Spacer(Modifier.weight(1f))
+                DownloadStatusPill(
+                    onClick = onOpenRepoImport,
+                    modifier = Modifier.padding(end = 8.dp),
+                )
                 Text(
-                    "xnotes",
+                    "Notepad",
                     color = palette.textDim.toComposeColor(),
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 14.sp,
@@ -1839,8 +1843,12 @@ private fun ExplorerSection(
                         }
                     }
                     Spacer(Modifier.width(4.dp))
+                    DownloadStatusPill(
+                        onClick = onOpenRepoImport,
+                        modifier = Modifier.padding(end = 4.dp),
+                    )
                     Text(
-                        "xnotes",
+                        "Notepad",
                         color = palette.textDim.toComposeColor(),
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 14.sp,

@@ -12,6 +12,14 @@ import java.net.URL
 import java.net.URLEncoder
 import kotlin.coroutines.coroutineContext
 
+/** Listing of PDFs discovered in a GitHub repository. */
+data class RepoPdfListing(
+    val owner: String,
+    val repo: String,
+    val branch: String,
+    val paths: List<String>,
+)
+
 /** Result of pulling PDFs from a GitHub repository. */
 data class RepoPdfResult(
     val files: List<File>,
@@ -60,6 +68,56 @@ object GitHubPdfImporter {
             branch = parts.drop(3).joinToString("/")
         }
         return RepoSpec(owner, repo, branch)
+    }
+
+    /** Lists all PDF paths in the repository so the user can select specific files to download. */
+    suspend fun listPdfs(
+        repoInput: String,
+        token: String,
+    ): RepoPdfListing = withContext(Dispatchers.IO) {
+        val spec = parseRepo(repoInput)
+            ?: throw IOException("Invalid repository. Use owner/repo or a GitHub URL.")
+        val cleanToken = token.trim()
+        coroutineContext.ensureActive()
+        val branch = spec.branch ?: fetchDefaultBranch(spec.owner, spec.repo, cleanToken)
+        coroutineContext.ensureActive()
+        val paths = fetchPdfPaths(spec.owner, spec.repo, branch, cleanToken)
+        if (paths.isEmpty()) {
+            throw IOException("No PDF files found in ${spec.owner}/${spec.repo} ($branch).")
+        }
+        RepoPdfListing(spec.owner, spec.repo, branch, paths)
+    }
+
+    /** Enqueues the selected PDFs into [BackgroundDownloadManager] for parallel background download. */
+    fun enqueueSelected(
+        context: Context,
+        listing: RepoPdfListing,
+        selectedPaths: List<String>,
+        token: String,
+    ): Int {
+        val cleanToken = token.trim()
+        val headers = buildMap {
+            put("Accept", "application/vnd.github.raw+json")
+            put("X-GitHub-Api-Version", "2022-11-28")
+            if (cleanToken.isNotEmpty()) put("Authorization", "Bearer $cleanToken")
+        }
+        val encodedBranch = URLEncoder.encode(listing.branch, "UTF-8")
+        var count = 0
+        for (path in selectedPaths) {
+            val encodedPath = path.split('/').joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+            val url = "$API_BASE/repos/${listing.owner}/${listing.repo}/contents/$encodedPath?ref=$encodedBranch"
+            val name = path.substringAfterLast('/')
+            BackgroundDownloadManager.enqueueUrl(
+                context = context,
+                url = url,
+                suggestedFileName = name,
+                headers = headers,
+                userAgent = "Notepad-Android",
+                mimeType = "application/pdf",
+            )
+            count++
+        }
+        return count
     }
 
     suspend fun pullPdfs(

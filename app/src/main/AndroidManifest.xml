@@ -202,6 +202,11 @@
             android:foregroundServiceType="dataSync" />
 
         <service
+            android:name=".platform.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
             android:name=".platform.RecordingService"
             android:exported="false"
             android:foregroundServiceType="microphone" />

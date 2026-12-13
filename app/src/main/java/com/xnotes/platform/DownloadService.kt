@@ -1,0 +1,108 @@
+package com.xnotes.platform
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import com.xnotes.R
+
+/** Foreground service that keeps parallel PDF downloads alive even when the user leaves the app. */
+class DownloadService : Service() {
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            else -> {
+                val active = intent?.getIntExtra(EXTRA_ACTIVE, 1) ?: 1
+                val progress = intent?.getIntExtra(EXTRA_PROGRESS, -1) ?: -1
+                val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Downloading files…"
+                ensureChannel()
+                val notification = buildNotification(title, active, progress)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun ensureChannel() {
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            val ch = NotificationChannel(
+                CHANNEL_ID,
+                "Background Downloads",
+                NotificationManager.IMPORTANCE_LOW,
+            )
+            nm.createNotificationChannel(ch)
+        }
+    }
+
+    private fun buildNotification(title: String, active: Int, progress: Int): Notification {
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_pdf)
+            .setContentTitle(title)
+            .setContentText(if (active == 1) "1 download in progress" else "$active downloads in progress")
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+        if (progress in 0..100) {
+            builder.setProgress(100, progress, false)
+        } else {
+            builder.setProgress(0, 0, true)
+        }
+        return builder.build()
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "notepad_bg_downloads"
+        private const val NOTIFICATION_ID = 4102
+        private const val ACTION_UPDATE = "com.xnotes.action.DOWNLOAD_UPDATE"
+        private const val ACTION_STOP = "com.xnotes.action.DOWNLOAD_STOP"
+        private const val EXTRA_ACTIVE = "active"
+        private const val EXTRA_PROGRESS = "progress"
+        private const val EXTRA_TITLE = "title"
+
+        fun update(context: Context, active: Int, progress: Int, title: String) {
+            val app = context.applicationContext
+            val intent = Intent(app, DownloadService::class.java).apply {
+                action = ACTION_UPDATE
+                putExtra(EXTRA_ACTIVE, active)
+                putExtra(EXTRA_PROGRESS, progress)
+                putExtra(EXTRA_TITLE, title)
+            }
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    app.startForegroundService(intent)
+                } else {
+                    app.startService(intent)
+                }
+            }
+        }
+
+        fun stop(context: Context) {
+            val app = context.applicationContext
+            val intent = Intent(app, DownloadService::class.java).apply {
+                action = ACTION_STOP
+            }
+            runCatching { app.startService(intent) }
+        }
+    }
+}
