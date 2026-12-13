@@ -1,6 +1,9 @@
 name: Build Zenith APK
 
 on:
+  push:
+    branches:
+      - arena/b178175b-xnotes-android
   workflow_dispatch:
 
 permissions:
