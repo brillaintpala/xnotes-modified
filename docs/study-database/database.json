@@ -1,0 +1,239 @@
+[
+  {
+    "id": "jee-rishab-materials",
+    "name": "IIT-JEE-Materials (rishabnayakai28)",
+    "exam": "JEE",
+    "subjects": [
+      "Physics",
+      "Chemistry",
+      "Mathematics"
+    ],
+    "type": "github-repo",
+    "edition_or_version": "2025-2026 Collection",
+    "url": "https://github.com/rishabnayakai28/IIT-JEE-Materials",
+    "notes": "Curated JEE Main & Advanced PDFs, DPPs, mind maps, and concept sheets."
+  },
+  {
+    "id": "jee-apoorv-pcm-notes",
+    "name": "PCM Notes Handwritten Archive (apoorvdarshan)",
+    "exam": "JEE",
+    "subjects": [
+      "Physics",
+      "Chemistry",
+      "Mathematics"
+    ],
+    "type": "github-repo",
+    "edition_or_version": "91 Chapters / 2,173 Pages",
+    "url": "https://github.com/apoorvdarshan/pcm-notes",
+    "notes": "Handwritten Physics (23 ch), Chemistry (37 ch), and Maths (31 ch) revision notes for JEE Main, Advanced & NEET."
+  },
+  {
+    "id": "jee-codeglitch-class-notes",
+    "name": "Class 11 & JEE Chapter-wise PDF Library (Code-Glitch8)",
+    "exam": "JEE",
+    "subjects": [
+      "Physics",
+      "Chemistry",
+      "Mathematics"
+    ],
+    "type": "github-repo",
+    "edition_or_version": "Chapter-wise PDFs",
+    "url": "https://github.com/Code-Glitch8/Class-notes",
+    "notes": "Organized by subject and chapter (Physical, Inorganic, Organic Chemistry, Physics, Maths)."
+  },
+  {
+    "id": "jee-suraj-chem-adv",
+    "name": "Chem_JEEAd_notes (SurajGupta2009)",
+    "exam": "JEE",
+    "subjects": [
+      "Chemistry"
+    ],
+    "type": "github-repo",
+    "edition_or_version": "Rationalised 2023+ & Pre-rationalisation 2018-19 NCERT",
+    "url": "https://github.com/SurajGupta2009/Chem_JEEAd_notes",
+    "notes": "JEE Main + JEE Advanced Chemistry notes and 30 NCERT chapter folders (19 Main + 11 Advanced-only)."
+  },
+  {
+    "id": "jee-aarush-chem-short",
+    "name": "JEE Chemistry Short Notes (AarushOberoi)",
+    "exam": "JEE",
+    "subjects": [
+      "Chemistry"
+    ],
+    "type": "github-repo",
+    "edition_or_version": "24 Sections + PYQ Focus",
+    "url": "https://github.com/AarushOberoi/JEE-Chemistry-Short-Notes",
+    "notes": "Chapter-wise JEE Main Chemistry short notes with weightage tags and named reactions."
+  },
+  {
+    "id": "jee-neet-hedaprateek-tips",
+    "name": "JEE & NEET Mnemonics, Shortcuts & Formula Tables (hedaprateek)",
+    "exam": "JEE",
+    "subjects": [
+      "Physics",
+      "Chemistry",
+      "Mathematics",
+      "Biology"
+    ],
+    "type": "github-repo",
+    "edition_or_version": "NCERT Fact-Checked",
+    "url": "https://github.com/hedaprateek/jee-neet-tips",
+    "notes": "Searchable mnemonics, calculation shortcuts, formula tables, and derivations with Print/Save PDF support."
+  },
+  {
+    "id": "jee-nta-official",
+    "name": "NTA Official JEE Main Portal & Information Bulletins",
+    "exam": "JEE",
+    "subjects": [
+      "Physics",
+      "Chemistry",
+      "Mathematics"
+    ],
+    "type": "official-portal",
+    "edition_or_version": "Official NTA Syllabus & Papers",
+    "url": "https://jeemain.nta.nic.in/",
+    "notes": "Official National Testing Agency portal for JEE Main syllabus, bulletins, and official question papers."
+  },
+  {
+    "id": "neet-barika-study-material",
+    "name": "Medical Entrance Exams Study Material (barika001)",
+    "exam": "NEET",
+    "subjects": [
+      "Physics",
+      "Chemistry",
+      "Biology"
+    ],
+    "type": "github-repo",
+    "edition_or_version": "NEET & AIIMS Collection",
+    "url": "https://github.com/barika001/Medical-Entrance-Exams-Study-Material",
+    "notes": "Short notes, NEET test series PDFs, reference notes, and NEET OMR sheet PDF."
+  },
+  {
+    "id": "neet-juyel-pcb-qbank",
+    "name": "NEET PCB Question Bank (juyel-dev)",
+    "exam": "NEET",
+    "subjects": [
+      "Physics",
+      "Chemistry",
+      "Biology"
+    ],
+    "type": "github-repo",
+    "edition_or_version": "NCERT Class 11 & 12 Page-by-Page",
+    "url": "https://github.com/juyel-dev/neet-pcb-question-bank",
+    "notes": "NCERT Class 11 & 12 Physics, Chemistry, and Biology question bank structured page-by-page."
+  },
+  {
+    "id": "neet-juyel-prep",
+    "name": "NEET Preparation Revision Workspace (juyel-dev)",
+    "exam": "NEET",
+    "subjects": [
+      "Chemistry"
+    ],
+    "type": "github-repo",
+    "edition_or_version": "NEET UG 2027 Revision",
+    "url": "https://github.com/juyel-dev/neet-preparation",
+    "notes": "Formula vault, quick revision lines, and printable PDF notes for NEET."
+  },
+  {
+    "id": "neet-nithin-neetprep",
+    "name": "NEET Prep Notebook (nithinrv07)",
+    "exam": "NEET",
+    "subjects": [
+      "Physics",
+      "Chemistry",
+      "Biology"
+    ],
+    "type": "github-repo",
+    "edition_or_version": "Chapter Notes + 720-Mark Tests",
+    "url": "https://github.com/nithinrv07/neetprep",
+    "notes": "Chapter-wise Physics/Chemistry notes, formula sheets, and Biology chapter MCQs."
+  },
+  {
+    "id": "keam-cee-kerala-official",
+    "name": "CEE Kerala Official KEAM Previous Question Papers & Answer Keys",
+    "exam": "KEAM",
+    "subjects": [
+      "Physics",
+      "Chemistry",
+      "Mathematics"
+    ],
+    "type": "official-portal",
+    "edition_or_version": "Official 2014-2026 Papers & Keys",
+    "url": "https://cee.kerala.gov.in/cee/",
+    "notes": "Official Commissioner for Entrance Examinations (Kerala) portal for KEAM Paper I & II PDFs and official answer keys."
+  },
+  {
+    "id": "keam-selfstudys-pyqs",
+    "name": "KEAM Previous Year Question Papers with Solutions (2014-2026)",
+    "exam": "KEAM",
+    "subjects": [
+      "Physics",
+      "Chemistry",
+      "Mathematics"
+    ],
+    "type": "official-portal",
+    "edition_or_version": "2014-2026 Shift-wise PDFs",
+    "url": "https://www.selfstudys.com/books/keam-previous-year-paper",
+    "notes": "Year-wise and shift-wise KEAM solved question papers in PDF format."
+  },
+  {
+    "id": "ncert-official-textbooks",
+    "name": "NCERT Official Textbooks Portal (Classes 1-12)",
+    "exam": "NCERT",
+    "subjects": [
+      "Physics",
+      "Chemistry",
+      "Mathematics",
+      "Biology"
+    ],
+    "type": "official-portal",
+    "edition_or_version": "Latest Rationalised Official Edition",
+    "url": "https://ncert.nic.in/textbook.php",
+    "notes": "Official Government of India NCERT chapter PDFs for all subjects (free for educational use)."
+  },
+  {
+    "id": "ncert-avallark-merged",
+    "name": "NCERT Merged Textbooks PDFs (avallark)",
+    "exam": "NCERT",
+    "subjects": [
+      "Physics",
+      "Chemistry",
+      "Mathematics",
+      "Biology"
+    ],
+    "type": "github-repo",
+    "edition_or_version": "Classes 8-12 Merged Single PDFs",
+    "url": "https://github.com/avallark/NCERT-TextBooks",
+    "notes": "Merged chapter PDFs into single book PDFs for easier offline reading in Notepad."
+  },
+  {
+    "id": "ncert-manjunath-books",
+    "name": "NCERT Books & Exemplar Problems (manjunath5496)",
+    "exam": "NCERT",
+    "subjects": [
+      "Physics",
+      "Chemistry",
+      "Mathematics",
+      "Biology"
+    ],
+    "type": "github-repo",
+    "edition_or_version": "Textbooks + Exemplar Problems",
+    "url": "https://github.com/manjunath5496/NCERT-Books",
+    "notes": "Includes Class 11 & 12 Physics, Chemistry, Maths, Biology textbooks and NCERT Exemplar PDFs."
+  },
+  {
+    "id": "ncert-dileep-downloader",
+    "name": "NCERT Book Downloader CLI (dileeppandey)",
+    "exam": "NCERT",
+    "subjects": [
+      "Physics",
+      "Chemistry",
+      "Mathematics",
+      "Biology"
+    ],
+    "type": "tool",
+    "edition_or_version": "180+ Official Books (English & Hindi)",
+    "url": "https://github.com/dileeppandey/ncert-book-downloader",
+    "notes": "Parallel downloader & chapter PDF merger pulling directly from ncert.nic.in."
+  }
+]
