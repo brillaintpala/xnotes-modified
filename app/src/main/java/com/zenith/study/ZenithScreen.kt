@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -60,9 +61,9 @@ internal fun ZenithScreen(
     val context = LocalContext.current
     val writeMutex = remember(dao) { Mutex() }
     var data by remember(dao) { mutableStateOf<ZenithData?>(null) }
-    var page by remember(dao) { mutableStateOf(if ((context as? android.app.Activity)?.intent?.getBooleanExtra("openZenithRevision", false) == true) "Revision" else "Dashboard") }
-    var query by remember(dao) { mutableStateOf("") }
-    var selectedSubject by remember(dao) { mutableStateOf("All") }
+    var page by rememberSaveable(dao) { mutableStateOf(if ((context as? android.app.Activity)?.intent?.getBooleanExtra("openZenithRevision", false) == true) "Revision" else "Dashboard") }
+    var query by rememberSaveable(dao) { mutableStateOf("") }
+    var selectedSubject by rememberSaveable(dao) { mutableStateOf("All") }
     var topicDialog by remember { mutableStateOf<ZenithTopic?>(null) }
     val reminderTopicId = (context as? android.app.Activity)?.intent?.getStringExtra("zenithTopicId")
     var handledReminderRequest by remember(dao) { mutableStateOf(0) }

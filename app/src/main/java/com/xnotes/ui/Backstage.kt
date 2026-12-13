@@ -73,6 +73,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -658,6 +659,7 @@ private fun ZenithPane() {
         Room.databaseBuilder(context.applicationContext, ZenithDatabase::class.java, "zenith-study.db").build()
     }
     val ownerScope = rememberCoroutineScope()
+    val tabStateHolder = rememberSaveableStateHolder()
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
@@ -687,11 +689,15 @@ private fun ZenithPane() {
                 )
             }
         }
-        when (section) {
-            ZenithSection.STUDY_PLANNER -> ZenithTheme {
-                ZenithScreen(database.zenithStateDao(), ownerScope, revisionRequest)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            tabStateHolder.SaveableStateProvider(section.name) {
+                when (section) {
+                    ZenithSection.STUDY_PLANNER -> ZenithTheme {
+                        ZenithScreen(database.zenithStateDao(), ownerScope, revisionRequest)
+                    }
+                    ZenithSection.HOURLY_CALENDAR -> HourlyCalendarScreen()
+                }
             }
-            ZenithSection.HOURLY_CALENDAR -> HourlyCalendarScreen()
         }
     }
 }
