@@ -108,6 +108,7 @@ kotlin {
 // Keep ART baseline profiles enabled for faster cold startup and smoother Compose scrolling.
 
 dependencies {
+    implementation(project(":feature-hourly"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)

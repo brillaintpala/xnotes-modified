@@ -144,6 +144,7 @@ import androidx.compose.ui.input.pointer.positionChanged
 import com.xnotes.settings.ExplorerSortKey
 import com.xnotes.settings.PinnedFolder
 import com.xnotes.ui.icons.XnotesIcons
+import com.xnotes.feature.hourly.ui.HourlyCalendarScreen
 import com.xnotes.ui.theme.ColorMath
 import com.xnotes.ui.theme.LocalPalette
 import com.xnotes.ui.theme.nested
@@ -158,7 +159,7 @@ import kotlinx.coroutines.withTimeout
 import kotlin.math.roundToInt
 
 /** Which pane the backstage shows on the right. */
-enum class BackstageView { HOME, PREFERENCES, ABOUT, TRASH, REPO_IMPORT }
+enum class BackstageView { HOME, ZENITH, PREFERENCES, ABOUT, TRASH, REPO_IMPORT }
 
 /** Fires [onTripleTap] when invoked 3 times consecutively within 1.2 seconds. */
 @Composable
@@ -511,6 +512,7 @@ private fun BackstageSidebar(modifier: Modifier, nav: SidebarNav, onCollapse: ()
         Spacer(Modifier.height(4.dp))
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             Command(XnotesIcons.home, stringResource(R.string.home), selected = nav.homeSelected) { nav.onHome() }
+            Command(XnotesIcons.clock, stringResource(R.string.zenith), selected = nav.view == BackstageView.ZENITH) { nav.onSelectView(BackstageView.ZENITH) }
             nav.recent?.let { on -> Command(XnotesIcons.clock, stringResource(R.string.recent), selected = on) { nav.onRecent() } }
             if (nav.colors.isNotEmpty()) {
                 SidebarLabel(stringResource(R.string.toolbar_colours))
@@ -558,6 +560,7 @@ private fun BackstageRail(modifier: Modifier, nav: SidebarNav, onExpand: () -> U
         Spacer(Modifier.height(6.dp))
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
             RailItem(XnotesIcons.home, stringResource(R.string.home), selected = nav.homeSelected) { nav.onHome() }
+            RailItem(XnotesIcons.clock, stringResource(R.string.zenith), selected = nav.view == BackstageView.ZENITH) { nav.onSelectView(BackstageView.ZENITH) }
             nav.recent?.let { on -> RailItem(XnotesIcons.clock, stringResource(R.string.recent), selected = on) { nav.onRecent() } }
             if (nav.pins.isNotEmpty()) Spacer(Modifier.height(8.dp))
             nav.pins.forEachIndexed { i, pin ->
@@ -624,6 +627,7 @@ private fun BackstageMain(
         Box(Modifier.weight(1f).fillMaxWidth().padding(start = PANE_GUTTER, end = PANE_GUTTER, top = 4.dp, bottom = 12.dp)) {
             when (view) {
                 BackstageView.HOME -> HomePane(editor, calls, createMode, onCreateMode, sidebarOpen, onShowSidebar, link, onOpenRepoImport)
+                BackstageView.ZENITH -> HourlyCalendarScreen()
                 BackstageView.PREFERENCES -> PreferencesPane(editor, compact, sidebarOpen, onShowSidebar, onBackToHome, onImportCodeTheme, onImportFont, onBackup)
                 BackstageView.TRASH -> TrashPane(editor, sidebarOpen, onShowSidebar, onOpenPreferences)
                 BackstageView.ABOUT -> AboutPane()
