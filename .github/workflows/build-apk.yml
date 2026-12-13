@@ -6,6 +6,9 @@ on:
       - '**'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -34,8 +37,27 @@ jobs:
       - name: Run Unit Tests & Build Debug APK
         run: ./gradlew testDebugUnitTest assembleDebug --no-daemon
 
-      - name: Upload Debug APK
+      - name: Prepare Release APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk Notepad-com.zui.notes.apk
+
+      - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: com.zui.notes-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: Notepad-com.zui.notes.apk
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v0.9.13-notepad"
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" Notepad-com.zui.notes.apk \
+            --target "${{ github.sha }}" \
+            --title "Notepad (com.zui.notes) v0.9.13" \
+            --notes "Direct APK download for Notepad (com.zui.notes):
+          - Package name: \`com.zui.notes\`, app name: **Notepad**, custom icon
+          - Triple-tap **Notepad** in top-right corner to open PDF Importer
+          - GitHub repo folder browser with quick search, \`IIT-JEE-Materials\` preset, selective/folder download, and progress bar
+          - Pull from Web (\`annas-archive.gl\`) with parallel background downloads & top-right progress pill
+          - Split-screen \`+\` button in note & canvas toolbars to view two notes side-by-side"
