@@ -34,19 +34,22 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Build debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon
+      - name: Build debug APK (capture log)
+        run: ./gradlew :app:assembleDebug --no-daemon > build.log 2>&1 || echo "BUILD_EXIT=$?"
 
       - name: Prepare APK
+        if: success()
         run: cp app/build/outputs/apk/debug/app-debug.apk Zenith-xnotes-android.apk
 
       - name: Upload APK artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: zenith-apk
           path: Zenith-xnotes-android.apk
 
-      - name: Publish GitHub release
+      - name: Publish GitHub release (APK)
+        if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -56,3 +59,14 @@ jobs:
             --target "${{ github.sha }}" \
             --title "Zenith study tab — debug APK" \
             --notes "Debug build of xnotes-android with the **Zenith** study tab on the left sidepanel (fully offline). Install on a device to try it."
+
+      - name: Publish build report (read by agent)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tail -n 500 build.log > /tmp/notes.txt
+          gh release delete "zenith-build-report" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "zenith-build-report" \
+            --title "Build report" \
+            --notes-file /tmp/notes.txt
