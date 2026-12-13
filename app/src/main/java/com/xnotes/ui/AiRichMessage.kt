@@ -34,9 +34,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xnotes.ui.icons.XnotesIcons
 
-private sealed class RichBlock {
+internal sealed class RichBlock {
     data class Heading(val level: Int, val text: String) : RichBlock()
-    data class MathBlock(val latex: String) : RichBlock()
+    data class MathBlock(val latex: String, val isComplete: Boolean = true) : RichBlock()
     data class CodeBlock(val lang: String, val code: String) : RichBlock()
     data class TableBlock(val headers: List<String>, val rows: List<List<String>>) : RichBlock()
     data object Divider : RichBlock()
@@ -75,24 +75,27 @@ fun AiRichMessage(
                 }
 
                 is RichBlock.MathBlock -> {
-                    val pretty = remember(block.latex) { latexToUnicode(block.latex) }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .background(accent.copy(alpha = 0.08f))
-                            .border(1.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(8.dp))
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .background(accent.copy(alpha = 0.06f))
+                            .border(1.dp, accent.copy(alpha = 0.24f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
-                        Text(
-                            text = pretty,
-                            color = textColor,
-                            fontFamily = FontFamily.Serif,
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 15.sp,
-                            lineHeight = 22.sp,
-                        )
+                        if (block.isComplete) {
+                            KaTeXMathView(
+                                latex = block.latex,
+                                textColor = textColor,
+                            )
+                        } else {
+                            Text(
+                                text = "Formatting equation...",
+                                color = mutedColor,
+                                fontSize = 12.sp,
+                                fontStyle = FontStyle.Italic,
+                            )
+                        }
                     }
                 }
 
@@ -212,7 +215,7 @@ fun AiRichMessage(
     }
 }
 
-private fun parseRichBlocks(raw: String): List<RichBlock> {
+internal fun parseRichBlocks(raw: String): List<RichBlock> {
     val lines = raw.replace("\r\n", "\n").split("\n")
     val out = ArrayList<RichBlock>()
     val para = StringBuilder()
@@ -256,6 +259,7 @@ private fun parseRichBlocks(raw: String): List<RichBlock> {
                 continue
             }
             val math = StringBuilder(rest)
+            var closed = false
             i++
             while (i < lines.size) {
                 val cur = lines[i]
@@ -263,6 +267,7 @@ private fun parseRichBlocks(raw: String): List<RichBlock> {
                 if (idx >= 0) {
                     if (math.isNotEmpty()) math.append('\n')
                     math.append(cur.substring(0, idx))
+                    closed = true
                     i++
                     break
                 } else {
@@ -271,7 +276,7 @@ private fun parseRichBlocks(raw: String): List<RichBlock> {
                     i++
                 }
             }
-            out.add(RichBlock.MathBlock(math.toString().trim()))
+            out.add(RichBlock.MathBlock(math.toString().trim(), isComplete = closed))
             continue
         }
 
