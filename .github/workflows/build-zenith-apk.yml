@@ -39,7 +39,18 @@ jobs:
           "$SDKMANAGER" 'platforms;android-36' 'build-tools;36.0.0'
 
       - name: Run tests and build debug APK
-        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
+        id: gradle-build
+        shell: bash
+        run: |
+          set +e
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon --console=plain > build.log 2>&1
+          result=$?
+          tail -n 70 build.log
+          if [ "$result" -ne 0 ]; then
+            summary="$(grep -E '(^e: |^\* What went wrong:|^Execution failed|^FAILURE:|^> Task .* FAILED|error:)' build.log | tail -n 12 | tr '\n' ' ' | sed 's/::/%3A%3A/g')"
+            echo "::error title=Gradle build failed::${summary:-Gradle returned exit code $result}"
+            exit "$result"
+          fi
 
       - name: Stage APK
         run: cp app/build/outputs/apk/debug/app-debug.apk Zenith-Hourly-debug.apk
