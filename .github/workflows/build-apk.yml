@@ -34,30 +34,30 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Run Unit Tests & Build Debug APK
-        run: ./gradlew testDebugUnitTest assembleDebug --no-daemon
+      - name: Run Unit Tests & Build Lite Release APK
+        run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
 
       - name: Prepare Release APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk Notepad-com.zui.notes.apk
+        run: cp app/build/outputs/apk/release/app-release.apk Notepad-Lite-com.zui.notes.apk
 
-      - name: Upload Debug APK Artifact
+      - name: Upload Lite Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: com.zui.notes-debug-apk
-          path: Notepad-com.zui.notes.apk
+          name: com.zui.notes-lite-apk
+          path: Notepad-Lite-com.zui.notes.apk
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v0.9.13-notepad"
+          TAG="v0.9.13-notepad-lite"
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
-          gh release create "$TAG" Notepad-com.zui.notes.apk \
+          gh release create "$TAG" Notepad-Lite-com.zui.notes.apk \
             --target "${{ github.sha }}" \
-            --title "Notepad (com.zui.notes) v0.9.13" \
-            --notes "Direct APK download for Notepad (com.zui.notes):
-          - Package name: \`com.zui.notes\`, app name: **Notepad**, custom icon
-          - Triple-tap **Notepad** in top-right corner to open PDF Importer
-          - GitHub repo folder browser with quick search, \`IIT-JEE-Materials\` preset, selective/folder download, and progress bar
-          - Pull from Web (\`annas-archive.gl\`) with parallel background downloads & top-right progress pill
-          - Split-screen \`+\` button in note & canvas toolbars to view two notes side-by-side"
+            --title "Notepad Lite (com.zui.notes) v0.9.13" \
+            --notes "Optimized **Notepad Lite** release APK (\`com.zui.notes\`):
+          - **High performance**: R8-minified, resource-shrunk release build with ART baseline profiles enabled and emulator ABIs stripped
+          - **Clean UI**: Removed About/Support clutter while keeping all features & Notepad name
+          - **Triple-tap Notepad** in top-right corner for PDF Importer (GitHub folder browser + \`IIT-JEE-Materials\` preset + quick search + Pull from Web \`annas-archive.gl\`)
+          - **Parallel background downloads** with top-right progress bar & rename/import manager
+          - **Split-screen \`+\` button** in note & canvas toolbars to view two notes side-by-side"
