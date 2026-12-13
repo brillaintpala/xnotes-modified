@@ -212,10 +212,9 @@ fun AiAssistantSheet(
         AiChatController.startFreshWithPrompt(context, promptText, request.image)
     }
 
-    LaunchedEffect(chatState.messages.size, chatState.answerContent.length, chatState.thinkingContent.length) {
-        if (chatState.messages.isNotEmpty() || chatState.answerContent.isNotEmpty() || chatState.thinkingContent.isNotEmpty()) {
-            val target = (chatState.messages.size + if (chatState.isResponding) 1 else 0 - 1).coerceAtLeast(0)
-            listState.animateScrollToItem(target)
+    LaunchedEffect(chatState.messages.size) {
+        if (chatState.messages.isNotEmpty()) {
+            listState.animateScrollToItem(chatState.messages.lastIndex)
         }
     }
 
@@ -784,6 +783,7 @@ fun AiAssistantSheet(
                                                 mutedColor = mutedColor,
                                                 accent = accent,
                                                 borderColor = borderColor,
+                                                isStreaming = true,
                                                 onCopyCode = { copyToClipboard(it) },
                                             )
                                         }

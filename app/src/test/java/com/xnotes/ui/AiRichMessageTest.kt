@@ -65,6 +65,20 @@ class AiRichMessageTest {
     }
 
     @Test
+    fun markdownTableWithPipesInsideMath_doesNotSplitColumns() {
+        val raw = """
+            | Case | Result |
+            | --- | --- |
+            | ${'$'}n = -1${'$'} | ${'$'}\ln|x| + C${'$'} |
+        """.trimIndent()
+        val blocks = parseRichBlocks(raw)
+        val table = blocks.filterIsInstance<RichBlock.TableBlock>().single()
+        assertEquals(2, table.headers.size)
+        assertEquals(2, table.rows[0].size)
+        assertEquals("""${'$'}\ln|x| + C${'$'}""", table.rows[0][1])
+    }
+
+    @Test
     fun ordinaryTextWithoutEquations_parsedAsParagraph() {
         val blocks = parseRichBlocks("Hello, this is a normal note without math.")
         val para = blocks.filterIsInstance<RichBlock.Paragraph>().single()

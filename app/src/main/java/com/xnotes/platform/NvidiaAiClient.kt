@@ -37,7 +37,6 @@ object NvidiaAiClient {
     private const val KEY_VISION_MODEL = "vision_model"
     private const val KEY_IMAGE_GEN_MODEL = "image_gen_model"
     private const val KEY_REASONING_MODE = "reasoning_mode"
-    private const val KEY_TOOLS_ENABLED = "tools_enabled"
     private const val KEY_CACHED_TEXT_MODELS = "cached_text_models"
     private const val KEY_CACHED_VISION_MODELS = "cached_vision_models"
     private const val KEY_MODELS_UPDATED_AT = "models_updated_at"
@@ -142,14 +141,6 @@ object NvidiaAiClient {
     fun setReasoningMode(context: Context, mode: String) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_REASONING_MODE, mode).apply()
-    }
-
-    fun isToolsEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_TOOLS_ENABLED, true)
-
-    fun setToolsEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putBoolean(KEY_TOOLS_ENABLED, enabled).apply()
     }
 
     fun getCachedTextModels(context: Context): List<String> {

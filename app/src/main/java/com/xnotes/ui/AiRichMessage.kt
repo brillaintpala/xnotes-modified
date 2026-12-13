@@ -54,6 +54,7 @@ fun AiRichMessage(
     mutedColor: Color,
     accent: Color,
     borderColor: Color,
+    isStreaming: Boolean = false,
     onCopyCode: (String) -> Unit,
 ) {
     val blocks = remember(raw) { parseRichBlocks(raw) }
@@ -83,17 +84,18 @@ fun AiRichMessage(
                             .border(1.dp, accent.copy(alpha = 0.24f), RoundedCornerShape(8.dp))
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
-                        if (block.isComplete) {
+                        if (block.isComplete && !isStreaming) {
                             KaTeXMathView(
                                 latex = block.latex,
                                 textColor = textColor,
                             )
                         } else {
                             Text(
-                                text = "Formatting equation...",
-                                color = mutedColor,
-                                fontSize = 12.sp,
-                                fontStyle = FontStyle.Italic,
+                                text = if (block.isComplete) latexToUnicode(block.latex) else "Formatting equation...",
+                                color = if (block.isComplete) textColor else mutedColor,
+                                fontFamily = if (block.isComplete) FontFamily.Serif else FontFamily.Default,
+                                fontSize = if (block.isComplete) 14.sp else 12.sp,
+                                fontStyle = if (block.isComplete) FontStyle.Normal else FontStyle.Italic,
                             )
                         }
                     }
@@ -144,6 +146,15 @@ fun AiRichMessage(
                 }
 
                 is RichBlock.TableBlock -> {
+                    val colCount = maxOf(block.headers.size, block.rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
+                    val colWidths = remember(block) {
+                        List(colCount) { c ->
+                            val headerLen = block.headers.getOrElse(c) { "" }.length
+                            val maxRowLen = block.rows.maxOfOrNull { it.getOrElse(c) { "" }.length } ?: 0
+                            val chars = maxOf(headerLen, maxRowLen)
+                            (chars * 7 + 28).coerceIn(88, 210).dp
+                        }
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -157,35 +168,41 @@ fun AiRichMessage(
                                 .background(accent.copy(alpha = 0.14f))
                                 .height(IntrinsicSize.Min),
                         ) {
-                            block.headers.forEach { cell ->
+                            for (c in 0 until colCount) {
                                 Text(
-                                    text = formatInline(cell, accent),
+                                    text = formatInline(block.headers.getOrElse(c) { "" }, accent),
                                     color = textColor,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 12.5.sp,
+                                    lineHeight = 17.sp,
                                     modifier = Modifier
-                                        .width(128.dp)
-                                        .padding(horizontal = 8.dp, vertical = 7.dp),
+                                        .width(colWidths[c])
+                                        .padding(horizontal = 9.dp, vertical = 7.dp),
                                 )
                             }
                         }
                         // Data rows
                         block.rows.forEachIndexed { idx, row ->
+                            Spacer(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(0.5.dp)
+                                    .background(borderColor.copy(alpha = 0.6f)),
+                            )
                             Row(
                                 modifier = Modifier
-                                    .background(if (idx % 2 == 1) borderColor.copy(alpha = 0.15f) else Color.Transparent)
+                                    .background(if (idx % 2 == 1) borderColor.copy(alpha = 0.12f) else Color.Transparent)
                                     .height(IntrinsicSize.Min),
                             ) {
-                                val cols = maxOf(block.headers.size, row.size)
-                                for (c in 0 until cols) {
+                                for (c in 0 until colCount) {
                                     Text(
                                         text = formatInline(row.getOrElse(c) { "" }, accent),
                                         color = textColor,
                                         fontSize = 12.5.sp,
                                         lineHeight = 18.sp,
                                         modifier = Modifier
-                                            .width(128.dp)
-                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                            .width(colWidths[c])
+                                            .padding(horizontal = 9.dp, vertical = 6.dp),
                                     )
                                 }
                             }
@@ -328,13 +345,53 @@ internal fun parseRichBlocks(raw: String): List<RichBlock> {
 
 private fun isTableSeparator(line: String): Boolean {
     val t = line.trim()
-    if (!t.startsWith("|")) return false
+    if (!t.contains("|") || !t.contains("-")) return false
     val inner = t.trim('|').replace(" ", "")
     return inner.isNotEmpty() && inner.all { it == '-' || it == ':' || it == '|' }
 }
 
-private fun splitTableRow(line: String): List<String> =
-    line.trim().trim('|').split("|").map { it.trim() }
+/**
+ * Splits a Markdown table row on unescaped `|` while ignoring `|` inside inline math (`$...$`, `\(...\)`)
+ * or inline code (`` `...` ``), so expressions like `$\ln|x|$` never break table columns.
+ */
+private fun splitTableRow(line: String): List<String> {
+    val s = line.trim().removePrefix("|").removeSuffix("|")
+    val cells = ArrayList<String>()
+    val cur = StringBuilder()
+    var inDollar = false
+    var inCode = false
+    var i = 0
+    while (i < s.length) {
+        val ch = s[i]
+        if (ch == '\\' && i + 1 < s.length && s[i + 1] == '|') {
+            cur.append('|')
+            i += 2
+            continue
+        }
+        if (ch == '`' && !inDollar) {
+            inCode = !inCode
+            cur.append(ch)
+            i++
+            continue
+        }
+        if (ch == '$' && !inCode) {
+            inDollar = !inDollar
+            cur.append(ch)
+            i++
+            continue
+        }
+        if (ch == '|' && !inDollar && !inCode) {
+            cells.add(cur.toString().trim())
+            cur.setLength(0)
+            i++
+            continue
+        }
+        cur.append(ch)
+        i++
+    }
+    cells.add(cur.toString().trim())
+    return cells
+}
 
 private fun formatInline(text: String, accent: Color): AnnotatedString = buildAnnotatedString {
     // Convert inline \( ... \) to $ ... $ first

@@ -42,13 +42,11 @@ data class AiChatUiState(
 object AiChatController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var activeJob: Job? = null
-    private var appContext: Context? = null
 
     private val _state = MutableStateFlow(AiChatUiState())
     val state: StateFlow<AiChatUiState> = _state.asStateFlow()
 
     fun init(context: Context) {
-        if (appContext == null) appContext = context.applicationContext
         AiChatStore.load(context.applicationContext)
     }
 
@@ -186,14 +184,27 @@ object AiChatController {
             )
         }
         activeJob = scope.launch {
+            var lastUiEmitMs = 0L
             try {
                 val res = NvidiaAiClient.streamChat(
                     context = ctx,
                     history = history,
                     image = image,
                     onPhase = { ph -> _state.update { it.copy(phase = ph, statusText = ph.label) } },
-                    onThinkingDelta = { t -> _state.update { it.copy(thinkingContent = t) } },
-                    onAnswerDelta = { a -> _state.update { it.copy(answerContent = a) } },
+                    onThinkingDelta = { t ->
+                        val now = System.currentTimeMillis()
+                        if (now - lastUiEmitMs >= 60L) {
+                            lastUiEmitMs = now
+                            _state.update { it.copy(thinkingContent = t) }
+                        }
+                    },
+                    onAnswerDelta = { a ->
+                        val now = System.currentTimeMillis()
+                        if (now - lastUiEmitMs >= 60L) {
+                            lastUiEmitMs = now
+                            _state.update { it.copy(answerContent = a) }
+                        }
+                    },
                 )
                 _state.update {
                     it.copy(
