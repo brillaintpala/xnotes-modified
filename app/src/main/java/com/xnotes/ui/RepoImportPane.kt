@@ -198,6 +198,8 @@ private fun TabChip(
     }
 }
 
+private const val QUICK_REPO_JEE = "https://github.com/rishabnayakai28/IIT-JEE-Materials"
+
 @Composable
 private fun GitHubTab(
     onDownloadsStarted: () -> Unit,
@@ -211,7 +213,10 @@ private fun GitHubTab(
     var showToken by remember { mutableStateOf(false) }
 
     var scanning by remember { mutableStateOf(false) }
+    var queuing by remember { mutableStateOf(false) }
     var listing by remember { mutableStateOf<RepoPdfListing?>(null) }
+    var currentFolder by remember { mutableStateOf("") }
+    var searchQuery by remember { mutableStateOf("") }
     var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -230,162 +235,302 @@ private fun GitHubTab(
         cursorColor = accentColor,
     )
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    fun startScan(targetRepo: String) {
+        if (targetRepo.isBlank() || scanning) return
+        errorText = null
+        statusText = "Scanning repository…"
+        scanning = true
+        listing = null
+        currentFolder = ""
+        searchQuery = ""
+        selectedPaths = emptySet()
+        scope.launch {
+            try {
+                val res = GitHubPdfImporter.listPdfs(targetRepo, panToken)
+                listing = res
+                statusText = "Found ${res.paths.size} PDF(s) in ${res.owner}/${res.repo} (${res.branch})."
+            } catch (e: Exception) {
+                errorText = e.message ?: "Failed to scan repository."
+                statusText = null
+            } finally {
+                scanning = false
+            }
+        }
+    }
+
+    // Compute immediate subfolders and files in currentFolder (or search results if searching)
+    val folderEntries = remember(listing, currentFolder, searchQuery) {
+        val paths = listing?.paths ?: return@remember Pair<List<Pair<String, List<String>>>, List<String>>(emptyList(), emptyList())
+        val q = searchQuery.trim().lowercase()
+        if (q.isNotEmpty()) {
+            val matchedFiles = paths.filter { it.lowercase().contains(q) }
+            return@remember Pair(emptyList<Pair<String, List<String>>>(), matchedFiles)
+        }
+        val prefix = if (currentFolder.isEmpty()) "" else "$currentFolder/"
+        val subFolders = linkedMapOf<String, MutableList<String>>()
+        val files = mutableListOf<String>()
+        for (p in paths) {
+            if (!p.startsWith(prefix)) continue
+            val rest = p.removePrefix(prefix)
+            val slash = rest.indexOf('/')
+            if (slash > 0) {
+                val dirName = rest.substring(0, slash)
+                subFolders.getOrPut(dirName) { mutableListOf() }.add(p)
+            } else {
+                files.add(p)
+            }
+        }
+        val sortedDirs = subFolders.entries.sortedBy { it.key.lowercase() }.map { it.key to it.value.toList() }
+        val sortedFiles = files.sortedBy { it.lowercase() }
+        Pair(sortedDirs, sortedFiles)
+    }
+
+    val subFolders = folderEntries.first
+    val directFiles = folderEntries.second
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(
-                "Enter a GitHub repository and PAN (Personal Access Token) to scan PDFs, select specific files, and download them in parallel in the background.",
-                color = dimColor,
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-            )
+        item(key = "header_inputs") {
+            Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = repoInput,
+                    onValueChange = { repoInput = it; errorText = null },
+                    label = { Text("Repository (owner/repo or URL)") },
+                    placeholder = { Text("e.g. username/my-pdfs", color = dimColor) },
+                    singleLine = true,
+                    enabled = !scanning && !queuing,
+                    colors = fieldColors,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
-            OutlinedTextField(
-                value = repoInput,
-                onValueChange = { repoInput = it; errorText = null },
-                label = { Text("Repository (owner/repo or URL)") },
-                placeholder = { Text("e.g. username/my-pdfs", color = dimColor) },
-                singleLine = true,
-                enabled = !scanning,
-                colors = fieldColors,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            OutlinedTextField(
-                value = panToken,
-                onValueChange = { panToken = it; errorText = null },
-                label = { Text("PAN / Personal Access Token (optional for public repos)") },
-                placeholder = { Text("ghp_… or github_pat_…", color = dimColor) },
-                singleLine = true,
-                enabled = !scanning,
-                colors = fieldColors,
-                visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { showToken = !showToken }) {
-                        Icon(XnotesIcons.eye, contentDescription = "Toggle token", tint = dimColor, modifier = Modifier.size(20.dp))
-                    }
-                },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = {
-                        errorText = null
-                        statusText = null
-                        scanning = true
-                        scope.launch {
-                            try {
-                                val res = GitHubPdfImporter.listPdfs(repoInput, panToken)
-                                listing = res
-                                selectedPaths = res.paths.toSet()
-                                statusText = "Found ${res.paths.size} PDF(s) in ${res.owner}/${res.repo} (${res.branch})."
-                            } catch (e: Exception) {
-                                errorText = e.message ?: "Failed to scan repository."
-                            } finally {
-                                scanning = false
-                            }
-                        }
-                    },
-                    enabled = !scanning && repoInput.isNotBlank(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccentColor),
-                    modifier = Modifier.weight(1f).height(44.dp),
-                ) {
-                    Text(if (scanning) "Scanning…" else "Scan PDFs", fontWeight = FontWeight.SemiBold)
-                }
-            }
-
-            if (scanning) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = accentColor)
-            }
-            statusText?.let { Text(it, color = accentColor, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
-            errorText?.let { Text(it, color = palette.danger.toComposeColor(), fontSize = 13.sp) }
-
-            listing?.let { res ->
+                // Quick-pick repository chip
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        "Select PDFs (${selectedPaths.size}/${res.paths.size})",
-                        color = textColor,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { selectedPaths = res.paths.toSet() }) {
-                            Text("All", color = accentColor)
-                        }
-                        TextButton(onClick = { selectedPaths = emptySet() }) {
-                            Text("None", color = dimColor)
-                        }
+                    Text("Quick:", color = dimColor, fontSize = 12.sp)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.surface.toComposeColor())
+                            .border(1.dp, accentColor, RoundedCornerShape(8.dp))
+                            .clickable(enabled = !scanning && !queuing) {
+                                repoInput = QUICK_REPO_JEE
+                                startScan(QUICK_REPO_JEE)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text("IIT-JEE-Materials", color = accentColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
 
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(palette.surface.toComposeColor())
-                        .border(1.dp, palette.border.toComposeColor(), RoundedCornerShape(12.dp))
-                        .padding(vertical = 4.dp),
+                OutlinedTextField(
+                    value = panToken,
+                    onValueChange = { panToken = it; errorText = null },
+                    label = { Text("PAN / Personal Access Token (optional for public)") },
+                    placeholder = { Text("ghp_… or github_pat_…", color = dimColor) },
+                    singleLine = true,
+                    enabled = !scanning && !queuing,
+                    colors = fieldColors,
+                    visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showToken = !showToken }) {
+                            Icon(XnotesIcons.eye, contentDescription = "Toggle token", tint = dimColor, modifier = Modifier.size(20.dp))
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Button(
+                    onClick = { startScan(repoInput) },
+                    enabled = !scanning && !queuing && repoInput.isNotBlank(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccentColor),
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
                 ) {
-                    res.paths.forEach { path ->
-                        val checked = path in selectedPaths
+                    Text(if (scanning) "Scanning…" else "Scan Repository", fontWeight = FontWeight.SemiBold)
+                }
+
+                if (scanning || queuing) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = accentColor)
+                }
+                statusText?.let { Text(it, color = accentColor, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+                errorText?.let { Text(it, color = palette.danger.toComposeColor(), fontSize = 13.sp) }
+            }
+        }
+
+        if (listing != null) {
+            item(key = "browser_controls") {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Quick search inside repo
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Quick search PDFs in repo…", color = dimColor, fontSize = 13.sp) },
+                        singleLine = true,
+                        colors = fieldColors,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    // Folder breadcrumb + Back button (when not searching)
+                    if (searchQuery.isBlank()) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    selectedPaths = if (checked) selectedPaths - path else selectedPaths + path
-                                }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.surface.toComposeColor())
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Checkbox(
-                                checked = checked,
-                                onCheckedChange = { c ->
-                                    selectedPaths = if (c) selectedPaths + path else selectedPaths - path
-                                },
-                            )
-                            Spacer(Modifier.width(4.dp))
+                            if (currentFolder.isNotEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        currentFolder = currentFolder.substringBeforeLast('/', "")
+                                    },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(XnotesIcons.prev, contentDescription = "Up", tint = accentColor, modifier = Modifier.size(18.dp))
+                                }
+                                Spacer(Modifier.width(4.dp))
+                            }
                             Text(
-                                text = path,
+                                text = if (currentFolder.isEmpty()) "Root" else "Root / $currentFolder",
                                 color = textColor,
+                                fontWeight = FontWeight.SemiBold,
                                 fontSize = 13.sp,
-                                maxLines = 2,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
                         }
                     }
-                }
 
-                Button(
-                    onClick = {
-                        val chosen = res.paths.filter { it in selectedPaths }
-                        if (chosen.isNotEmpty()) {
-                            GitHubPdfImporter.enqueueSelected(context, res, chosen, panToken)
-                            onDownloadsStarted()
+                    // Selection summary + Download Selected button
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            "Selected: ${selectedPaths.size}",
+                            color = textColor,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = {
+                                val inView = directFiles + subFolders.flatMap { it.second }
+                                selectedPaths = selectedPaths + inView
+                            }) {
+                                Text("Select folder", color = accentColor, fontSize = 12.sp)
+                            }
+                            if (selectedPaths.isNotEmpty()) {
+                                TextButton(onClick = { selectedPaths = emptySet() }) {
+                                    Text("Clear", color = dimColor, fontSize = 12.sp)
+                                }
+                            }
                         }
-                    },
-                    enabled = selectedPaths.isNotEmpty(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccentColor),
-                    modifier = Modifier.fillMaxWidth().height(46.dp),
-                ) {
-                    Icon(XnotesIcons.importDoc, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Download Selected (${selectedPaths.size})", fontWeight = FontWeight.SemiBold)
+                    }
+
+                    if (selectedPaths.isNotEmpty()) {
+                        Button(
+                            onClick = {
+                                val res = listing ?: return@Button
+                                val chosen = selectedPaths.toList()
+                                queuing = true
+                                statusText = "Starting background download for ${chosen.size} PDF(s)…"
+                                scope.launch {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        GitHubPdfImporter.enqueueSelected(context, res, chosen, panToken)
+                                    }
+                                    queuing = false
+                                    selectedPaths = emptySet()
+                                    onDownloadsStarted()
+                                }
+                            },
+                            enabled = !queuing,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccentColor),
+                            modifier = Modifier.fillMaxWidth().height(44.dp),
+                        ) {
+                            Icon(XnotesIcons.importDoc, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Download Selected (${selectedPaths.size})", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             }
+
+            // Subfolders in current directory
+            items(subFolders, key = { "dir:${currentFolder}/${it.first}" }) { (dirName, dirPdfs) ->
+                val allChecked = dirPdfs.isNotEmpty() && dirPdfs.all { it in selectedPaths }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.surface.toComposeColor())
+                        .border(1.dp, palette.border.toComposeColor(), RoundedCornerShape(10.dp))
+                        .clickable {
+                            currentFolder = if (currentFolder.isEmpty()) dirName else "$currentFolder/$dirName"
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = allChecked,
+                        onCheckedChange = { c ->
+                            selectedPaths = if (c) selectedPaths + dirPdfs else selectedPaths - dirPdfs.toSet()
+                        },
+                    )
+                    Icon(XnotesIcons.folder, contentDescription = null, tint = accentColor, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(dirName, color = textColor, fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${dirPdfs.size} PDF(s)", color = dimColor, fontSize = 11.sp)
+                    }
+                }
+            }
+
+            // PDF files in current directory (or matching search)
+            items(directFiles, key = { "file:$it" }) { path ->
+                val checked = path in selectedPaths
+                val fileName = path.substringAfterLast('/')
+                val parentPath = path.substringBeforeLast('/', "")
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.surface.toComposeColor())
+                        .border(1.dp, palette.border.toComposeColor(), RoundedCornerShape(10.dp))
+                        .clickable {
+                            selectedPaths = if (checked) selectedPaths - path else selectedPaths + path
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = checked,
+                        onCheckedChange = { c ->
+                            selectedPaths = if (c) selectedPaths + path else selectedPaths - path
+                        },
+                    )
+                    Icon(XnotesIcons.pdfFile, contentDescription = null, tint = dimColor, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(fileName, color = textColor, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (searchQuery.isNotBlank() && parentPath.isNotEmpty()) {
+                            Text(parentPath, color = dimColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+
+            item(key = "bottom_spacer") { Spacer(Modifier.height(16.dp)) }
         }
     }
 }
