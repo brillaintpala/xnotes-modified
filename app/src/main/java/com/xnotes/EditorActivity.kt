@@ -1189,18 +1189,28 @@ private fun EditorScreen(
                 val decor = win.decorView
                 if (decor.width <= 0 || decor.height <= 0) return
                 val bmp = android.graphics.Bitmap.createBitmap(decor.width, decor.height, android.graphics.Bitmap.Config.ARGB_8888)
-                runCatching {
+                fun fallbackDraw() {
+                    runCatching {
+                        val c = android.graphics.Canvas(bmp)
+                        decor.draw(c)
+                        aiCropFrame = bmp
+                    }
+                }
+                val started = runCatching {
                     android.view.PixelCopy.request(
                         win,
                         bmp,
                         { result ->
                             if (result == android.view.PixelCopy.SUCCESS) {
                                 aiCropFrame = bmp
+                            } else {
+                                fallbackDraw()
                             }
                         },
                         android.os.Handler(android.os.Looper.getMainLooper()),
                     )
-                }
+                }.isSuccess
+                if (!started) fallbackDraw()
             }
 
             val actions = PaneActions(

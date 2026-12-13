@@ -154,12 +154,15 @@ internal fun AiCropOverlay(
                 onClick = {
                     val vw = viewSize.width.coerceAtLeast(1).toFloat()
                     val vh = viewSize.height.coerceAtLeast(1).toFloat()
-                    val sx = frame.width / vw
-                    val sy = frame.height / vh
-                    val cx = (boxLeft * sx).toInt().coerceIn(0, frame.width - 1)
-                    val cy = (boxTop * sy).toInt().coerceIn(0, frame.height - 1)
-                    val cw = ((boxRight - boxLeft) * sx).toInt().coerceIn(1, frame.width - cx)
-                    val ch = ((boxBottom - boxTop) * sy).toInt().coerceIn(1, frame.height - cy)
+                    val scale = min(vw / frame.width.toFloat(), vh / frame.height.toFloat()).coerceAtLeast(0.0001f)
+                    val offX = (vw - frame.width * scale) / 2f
+                    val offY = (vh - frame.height * scale) / 2f
+                    val cx = ((boxLeft - offX) / scale).toInt().coerceIn(0, frame.width - 1)
+                    val cy = ((boxTop - offY) / scale).toInt().coerceIn(0, frame.height - 1)
+                    val cr = ((boxRight - offX) / scale).toInt().coerceIn(cx + 1, frame.width)
+                    val cb = ((boxBottom - offY) / scale).toInt().coerceIn(cy + 1, frame.height)
+                    val cw = (cr - cx).coerceIn(1, frame.width - cx)
+                    val ch = (cb - cy).coerceIn(1, frame.height - cy)
                     val cropped = Bitmap.createBitmap(frame, cx, cy, cw, ch)
                     onConfirm(cropped)
                 },

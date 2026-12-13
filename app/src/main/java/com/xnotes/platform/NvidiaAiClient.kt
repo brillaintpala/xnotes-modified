@@ -334,12 +334,35 @@ object NvidiaAiClient {
 
             val root = JSONObject(body)
             val choices = root.optJSONArray("choices")
-            val content = choices?.optJSONObject(0)?.optJSONObject("message")?.optString("content")?.trim().orEmpty()
-            if (content.isEmpty()) throw IOException("Empty response from NVIDIA AI.")
+            val msgObj = choices?.optJSONObject(0)?.optJSONObject("message")
+            val content = extractMessageContent(msgObj)
+            if (content.isEmpty()) throw IOException("Empty response from NVIDIA AI (model: $model). Try another model from the dropdown.")
             content
         } finally {
             conn.disconnect()
         }
+    }
+
+    private fun extractMessageContent(msgObj: JSONObject?): String {
+        if (msgObj == null) return ""
+        val raw = if (!msgObj.isNull("content")) msgObj.opt("content") else null
+        val fromContent = when (raw) {
+            is String -> raw.trim()
+            is JSONArray -> buildString {
+                for (i in 0 until raw.length()) {
+                    val part = raw.optJSONObject(i)
+                    val t = part?.optString("text")?.takeIf { !part.isNull("text") }.orEmpty()
+                    if (t.isNotBlank()) {
+                        if (isNotEmpty()) append('\n')
+                        append(t)
+                    }
+                }
+            }.trim()
+            else -> ""
+        }
+        if (fromContent.isNotEmpty() && fromContent != "null") return fromContent
+        val reasoning = if (!msgObj.isNull("reasoning_content")) msgObj.optString("reasoning_content").trim() else ""
+        return if (reasoning != "null") reasoning else ""
     }
 
     private fun bitmapToBase64Jpeg(bmp: Bitmap): String {

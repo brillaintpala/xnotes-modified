@@ -39,6 +39,7 @@ private sealed class RichBlock {
     data class MathBlock(val latex: String) : RichBlock()
     data class CodeBlock(val lang: String, val code: String) : RichBlock()
     data class TableBlock(val headers: List<String>, val rows: List<List<String>>) : RichBlock()
+    data object Divider : RichBlock()
     data class Paragraph(val text: String) : RichBlock()
 }
 
@@ -189,6 +190,15 @@ fun AiRichMessage(
                     }
                 }
 
+                is RichBlock.Divider -> {
+                    Spacer(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(borderColor),
+                    )
+                }
+
                 is RichBlock.Paragraph -> {
                     Text(
                         text = formatInline(block.text, accent),
@@ -279,6 +289,14 @@ private fun parseRichBlocks(raw: String): List<RichBlock> {
             continue
         }
 
+        // Horizontal rule --- or ***
+        if (trimmed == "---" || trimmed == "***" || trimmed == "___") {
+            flushPara()
+            out.add(RichBlock.Divider)
+            i++
+            continue
+        }
+
         // Heading
         if (trimmed.startsWith("### ") || trimmed.startsWith("## ") || trimmed.startsWith("# ")) {
             flushPara()
@@ -321,12 +339,12 @@ private fun formatInline(text: String, accent: Color): AnnotatedString = buildAn
 
     var i = 0
     while (i < normalized.length) {
-        // Bold **...**
+        // Bold **...** (recursively formats inline math inside bold!)
         if (normalized.startsWith("**", i)) {
             val end = normalized.indexOf("**", i + 2)
             if (end > i + 2) {
                 pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                append(normalized.substring(i + 2, end))
+                append(formatInline(normalized.substring(i + 2, end), accent))
                 pop()
                 i = end + 2
                 continue
@@ -362,18 +380,68 @@ private fun formatInline(text: String, accent: Color): AnnotatedString = buildAn
 /** Converts common LaTeX math expressions into clean readable Unicode math notation. */
 fun latexToUnicode(src: String): String {
     var s = src.trim()
-    // Fractions: \frac{a}{b} -> (a)/(b)
-    val fracRegex = Regex("""\\d?frac\{([^{}]+)\}\{([^{}]+)\}""")
+
+    // Unwrap \boxed{...} and strip display/style directives
     repeat(3) {
-        s = fracRegex.replace(s) { m -> "(${m.groupValues[1]}) / (${m.groupValues[2]})" }
+        val idx = s.indexOf("\\boxed{")
+        if (idx >= 0) {
+            var depth = 0
+            var end = -1
+            for (k in (idx + 6) until s.length) {
+                if (s[k] == '{') depth++
+                else if (s[k] == '}') {
+                    depth--
+                    if (depth == 0) {
+                        end = k
+                        break
+                    }
+                }
+            }
+            if (end > idx + 6) {
+                s = s.substring(0, idx) + s.substring(idx + 7, end) + s.substring(end + 1)
+            }
+        }
+    }
+    s = s.replace("\\displaystyle", "")
+        .replace("\\textstyle", "")
+        .replace("\\scriptstyle", "")
+        .replace("\\begin{cases}", "\n{\n  ")
+        .replace("\\end{cases}", "\n}")
+        .replace("\\begin{aligned}", "")
+        .replace("\\end{aligned}", "")
+        .replace("\\begin{align*}", "")
+        .replace("\\end{align*}", "")
+        .replace("\\begin{align}", "")
+        .replace("\\end{align}", "")
+
+    // Line breaks \\[6pt] or \\ -> newline
+    s = Regex("""\\\\(?:\[[^\]]*\])?""").replace(s, "\n  ")
+    // Alignment ampersands & -> spacing
+    s = s.replace("&", "   ")
+
+    // Spacing commands
+    s = s.replace("\\,", " ")
+        .replace("\\;", " ")
+        .replace("\\:", " ")
+        .replace("\\!", "")
+        .replace("\\quad", "  ")
+        .replace("\\qquad", "    ")
+
+    // Fractions: \frac{a}{b} or \dfrac{a}{b} -> (a)/(b)
+    val fracRegex = Regex("""\\[dt]?frac\{([^{}]+)\}\{([^{}]+)\}""")
+    repeat(3) {
+        s = fracRegex.replace(s) { m -> "(${m.groupValues[1].trim()}) / (${m.groupValues[2].trim()})" }
     }
     // Square root: \sqrt{x} -> √(x)
-    s = Regex("""\\sqrt\{([^{}]+)\}""").replace(s) { m -> "√(${m.groupValues[1]})" }
-    // Text: \text{...} -> ...
-    s = Regex("""\\(?:text|mathrm|mathbf|mathit)\{([^{}]+)\}""").replace(s) { m -> m.groupValues[1] }
+    s = Regex("""\\sqrt\{([^{}]+)\}""").replace(s) { m -> "√(${m.groupValues[1].trim()})" }
+    // Text/font wrappers
+    s = Regex("""\\(?:text|mathrm|mathbf|mathit|operatorname)\{([^{}]+)\}""").replace(s) { m -> m.groupValues[1] }
 
     val replacements = listOf(
-        "\\left" to "", "\\right" to "", "\\," to " ", "\\;" to " ", "\\quad" to "  ",
+        "\\left" to "", "\\right" to "",
+        "\\ln" to "ln", "\\log" to "log", "\\sin" to "sin", "\\cos" to "cos",
+        "\\tan" to "tan", "\\cot" to "cot", "\\sec" to "sec", "\\csc" to "csc",
+        "\\exp" to "exp", "\\lim" to "lim", "\\max" to "max", "\\min" to "min",
         "\\alpha" to "α", "\\beta" to "β", "\\gamma" to "γ", "\\delta" to "δ",
         "\\epsilon" to "ε", "\\varepsilon" to "ε", "\\zeta" to "ζ", "\\eta" to "η",
         "\\theta" to "θ", "\\lambda" to "λ", "\\mu" to "μ", "\\nu" to "ν",
@@ -397,21 +465,25 @@ fun latexToUnicode(src: String): String {
         s = s.replace(k, v)
     }
 
-    // Simple superscripts ^2, ^3, ^{n} etc.
+    // Superscripts & subscripts (trim spaces inside braces like ^{ n+1 })
     val supMap = mapOf(
         '0' to '⁰', '1' to '¹', '2' to '²', '3' to '³', '4' to '⁴',
         '5' to '⁵', '6' to '⁶', '7' to '⁷', '8' to '⁸', '9' to '⁹',
-        '+' to '⁺', '-' to '⁻', 'n' to 'ⁿ', 'i' to 'ⁱ',
+        '+' to '⁺', '-' to '⁻', 'n' to 'ⁿ', 'i' to 'ⁱ', ' ' to ' ',
     )
     val subMap = mapOf(
         '0' to '₀', '1' to '₁', '2' to '₂', '3' to '₃', '4' to '₄',
         '5' to '₅', '6' to '₆', '7' to '₇', '8' to '₈', '9' to '₉',
-        '+' to '₊', '-' to '₋',
+        '+' to '₊', '-' to '₋', ' ' to ' ',
     )
-    s = Regex("""\^\{([0-9+\-ni]+)\}""").replace(s) { m -> m.groupValues[1].map { supMap[it] ?: it }.joinToString("") }
+    s = Regex("""\^\{\s*([0-9+\-ni\s]+)\s*\}""").replace(s) { m ->
+        m.groupValues[1].trim().map { supMap[it] ?: it }.joinToString("")
+    }
     s = Regex("""\^([0-9n])""").replace(s) { m -> m.groupValues[1].map { supMap[it] ?: it }.joinToString("") }
-    s = Regex("""_\{([0-9+\-]+)\}""").replace(s) { m -> m.groupValues[1].map { subMap[it] ?: it }.joinToString("") }
+    s = Regex("""_\{\s*([0-9+\-\s]+)\s*\}""").replace(s) { m ->
+        m.groupValues[1].trim().map { subMap[it] ?: it }.joinToString("")
+    }
     s = Regex("""_([0-9])""").replace(s) { m -> m.groupValues[1].map { subMap[it] ?: it }.joinToString("") }
 
-    return s
+    return s.replace(Regex(" {3,}"), "  ").trim()
 }
