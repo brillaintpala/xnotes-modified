@@ -52,7 +52,7 @@ jobs:
           result=$?
           tail -n 70 build-notepad.log
           if [ "$result" -ne 0 ]; then
-            summary="$(grep -E '(^e: |^\* What went wrong:|^Execution failed|^FAILURE:|^> Task .* FAILED|error:)' build-notepad.log | tail -n 12 | tr '\n' ' ' | sed 's/::/%3A%3A/g')"
+            summary="$(tail -n 35 build-notepad.log | tr '\n' ' ' | sed 's/::/%3A%3A/g')"
             echo "::error title=Notepad APK build failed::${summary:-Gradle returned exit code $result}"
             exit "$result"
           fi
