@@ -10,20 +10,20 @@ import java.io.File
  * files directory. Reading and writing go through [encodeZenithData] / [decodeZenithData], and
  * nothing here touches the network.
  */
-class ZenithStore(private val context: Context) {
+internal class ZenithStore(private val context: Context) {
     private val file = File(context.filesDir, "zenith.json")
 
     /** The saved JSON, or null when nothing has been written yet. */
-    fun readJson(): String? = if (file.exists()) runCatching { file.readText(Charsets.UTF_8) }.getOrNull() else null
+    internal fun readJson(): String? = if (file.exists()) runCatching { file.readText(Charsets.UTF_8) }.getOrNull() else null
 
     /** The saved data, or a fresh local starter set when none exists or it cannot be read. */
-    fun load(): ZenithData {
+    internal fun load(): ZenithData {
         val json = readJson()
         return if (json != null) runCatching { decodeZenithData(json) }.getOrElse { defaultZenithData() } else defaultZenithData()
     }
 
     /** Persist [data]; failures are swallowed so the caller keeps its in-memory copy. */
-    fun save(data: ZenithData) {
+    internal fun save(data: ZenithData) {
         runCatching { file.writeText(encodeZenithData(data), Charsets.UTF_8) }
     }
 }
