@@ -627,12 +627,69 @@ private fun BackstageMain(
         Box(Modifier.weight(1f).fillMaxWidth().padding(start = PANE_GUTTER, end = PANE_GUTTER, top = 4.dp, bottom = 12.dp)) {
             when (view) {
                 BackstageView.HOME -> HomePane(editor, calls, createMode, onCreateMode, sidebarOpen, onShowSidebar, link, onOpenRepoImport)
-                BackstageView.ZENITH -> HourlyCalendarScreen()
+                BackstageView.ZENITH -> ZenithPane()
                 BackstageView.PREFERENCES -> PreferencesPane(editor, compact, sidebarOpen, onShowSidebar, onBackToHome, onImportCodeTheme, onImportFont, onBackup)
                 BackstageView.TRASH -> TrashPane(editor, sidebarOpen, onShowSidebar, onOpenPreferences)
                 BackstageView.ABOUT -> AboutPane()
                 BackstageView.REPO_IMPORT -> RepoImportPane(editor, onBack = onBackToHome)
             }
+        }
+    }
+}
+
+private enum class ZenithSection { OVERVIEW, HOURLY_CALENDAR }
+
+/** Zenith is a section of Backstage; the calendar is one of its own child tabs, not a Backstage destination. */
+@Composable
+private fun ZenithPane() {
+    var section by remember { mutableStateOf(ZenithSection.HOURLY_CALENDAR) }
+    val palette = LocalPalette.current
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf(ZenithSection.OVERVIEW to "Overview", ZenithSection.HOURLY_CALENDAR to "Hourly Calendar").forEach { (item, label) ->
+                val selected = section == item
+                Text(
+                    label,
+                    Modifier.clip(MaterialTheme.shapes.large.nested(ROW_INSET, LocalDensity.current))
+                        .background(if (selected) palette.selectionBackground.toComposeColor() else palette.panel.toComposeColor())
+                        .clickable { section = item }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    color = (if (selected) palette.selectionForeground else palette.text).toComposeColor(),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+        }
+        when (section) {
+            ZenithSection.HOURLY_CALENDAR -> HourlyCalendarScreen()
+            ZenithSection.OVERVIEW -> ZenithOverview(onOpenCalendar = { section = ZenithSection.HOURLY_CALENDAR })
+        }
+    }
+}
+
+@Composable
+private fun ZenithOverview(onOpenCalendar: () -> Unit) {
+    val palette = LocalPalette.current
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text("Zenith", style = MaterialTheme.typography.headlineMedium, color = palette.text.toComposeColor(), fontWeight = FontWeight.Bold)
+        Text("A focused space to plan your study time and see how each day unfolds.", style = MaterialTheme.typography.bodyLarge, color = palette.textDim.toComposeColor())
+        Row(
+            Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(palette.panel.toComposeColor())
+                .clickable(onClick = onOpenCalendar).padding(20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Icon(XnotesIcons.clock, null, tint = palette.accent.toComposeColor(), modifier = Modifier.size(28.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Hourly Calendar", style = MaterialTheme.typography.titleMedium, color = palette.text.toComposeColor(), fontWeight = FontWeight.SemiBold)
+                Text("Log activities by hour, add notes, and review your trends.", style = MaterialTheme.typography.bodyMedium, color = palette.textDim.toComposeColor())
+            }
+            Icon(XnotesIcons.next, "Open Hourly Calendar", tint = palette.textDim.toComposeColor())
         }
     }
 }
