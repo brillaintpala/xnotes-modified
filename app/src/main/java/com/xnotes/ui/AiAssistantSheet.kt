@@ -40,6 +40,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,12 +94,12 @@ fun AiAssistantSheet(
     val context = LocalContext.current
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
-    val bg = palette.surface.toComposeColor()
-    val cardBg = palette.canvas.toComposeColor()
-    val textColor = palette.ink.toComposeColor()
-    val mutedColor = palette.inkMuted.toComposeColor()
+    val bg = palette.menuBg.toComposeColor()
+    val cardBg = palette.surface.toComposeColor()
+    val textColor = palette.text.toComposeColor()
+    val mutedColor = palette.textDim.toComposeColor()
     val accent = palette.accent.toComposeColor()
-    val borderColor = palette.rule.toComposeColor()
+    val borderColor = palette.border.toComposeColor()
 
     var view by remember(showHistoryInitially, request?.id) {
         mutableStateOf(
@@ -111,7 +112,8 @@ fun AiAssistantSheet(
         )
     }
 
-    var sessions by remember { mutableStateOf(AiChatStore.loadSessions(context)) }
+    LaunchedEffect(Unit) { AiChatStore.load(context) }
+    val sessions by AiChatStore.sessions.collectAsState()
     var activeSessionId by remember { mutableStateOf(UUID.randomUUID().toString()) }
     var activeTitle by remember { mutableStateOf("NVIDIA AI") }
     var messages by remember { mutableStateOf<List<AiMessage>>(emptyList()) }
@@ -167,11 +169,10 @@ fun AiAssistantSheet(
         val session = AiChatSession(
             id = activeSessionId,
             title = title.take(80),
-            updatedAt = System.currentTimeMillis(),
+            timestampMs = System.currentTimeMillis(),
             messages = updated,
         )
-        AiChatStore.upsertSession(context, session)
-        sessions = AiChatStore.loadSessions(context)
+        AiChatStore.saveSession(context, session)
     }
 
     fun copyToClipboard(text: String) {
@@ -447,14 +448,13 @@ fun AiAssistantSheet(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            "${s.messages.size} messages · ${fmt.format(Date(s.updatedAt))}",
+                                            "${s.messages.size} messages · ${fmt.format(Date(s.timestampMs))}",
                                             color = mutedColor,
                                             fontSize = 11.sp,
                                         )
                                     }
                                     IconButton(onClick = {
                                         AiChatStore.deleteSession(context, s.id)
-                                        sessions = AiChatStore.loadSessions(context)
                                     }) {
                                         Icon(XnotesIcons.trash, contentDescription = "Delete", tint = mutedColor, modifier = Modifier.size(18.dp))
                                     }
