@@ -5459,7 +5459,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
                         done++ // already a PDF in the folder: there is nothing to copy
                     } else {
                         val staged = runCatching {
-                            appContext.contentResolver.openInputStream(android.net.Uri.parse(item.uri))?.let { stageImport(it) }
+                            appContext.contentResolver.openInputStream(android.net.Uri.parse(item.uri))?.use { stageImport(it) }
                         }.getOrNull()
                         if (staged != null) {
                             try {
@@ -5471,7 +5471,10 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
                             }
                         }
                     }
-                    importProgress = ImportProgress(done, items.size)
+                    val progress = ImportProgress(done, items.size)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        importProgress = progress
+                    }
                 }
                 done
             }
