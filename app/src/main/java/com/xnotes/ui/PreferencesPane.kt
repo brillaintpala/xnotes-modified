@@ -34,6 +34,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -43,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,6 +94,16 @@ import com.xnotes.ui.theme.LocalPalette
 import com.xnotes.ui.theme.nested
 import com.xnotes.ui.theme.toComposeColor
 import kotlinx.coroutines.delay
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import com.xnotes.zenith.ZenithData
+import com.xnotes.zenith.ZenithStore
+import com.xnotes.zenith.decodeZenithBackup
+import com.xnotes.zenith.encodeZenithData
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** One-tap filename templates offered beside the free-text field. */
 private val NAME_TEMPLATE_PRESETS = listOf(
@@ -146,6 +158,33 @@ fun PreferencesPane(
     namingColor?.let { c -> ColorNameDialog(editor, c) { namingColor = null } }
     // Follow out-of-pane preference changes too (the .scm import round-trips a picker).
     LaunchedEffect(editor.prefsVersion) { prefs = editor.preferences }
+
+    // Zenith study data lives in its own on-device store; these move it to and from a backup file.
+    val zenithContext = LocalContext.current
+    val zenithScope = rememberCoroutineScope()
+    val zenithStore = remember(zenithContext) { ZenithStore(zenithContext) }
+    var pendingZenith by remember { mutableStateOf<ZenithData?>(null) }
+    val exportZenithLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                zenithContext.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                    out.bufferedWriter(Charsets.UTF_8).use { it.write(encodeZenithData(zenithStore.load())) }
+                } ?: error("Could not open the selected file.")
+            }.onSuccess { editor.message = zenithContext.getString(R.string.zenith_exported) }
+                .onFailure { editor.message = zenithContext.getString(R.string.err_export_settings) }
+        }
+    }
+    val importZenithLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) zenithScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val input = zenithContext.contentResolver.openInputStream(uri) ?: error("Could not open the selected file.")
+                    decodeZenithBackup(input)
+                }
+            }
+            if (result.isSuccess) pendingZenith = result.getOrNull() else editor.message = zenithContext.getString(R.string.err_import_zenith)
+        }
+    }
 
     val scrollState = rememberScrollState()
     // Which bar the toolbar section is arranging. The two are separate layouts, so the drag state
@@ -730,6 +769,18 @@ fun PreferencesPane(
                 TextButton(onClick = { onBackup(false) }) { Text(stringResource(R.string.import_settings), fontSize = 13.sp) }
             }
             Spacer(Modifier.size(8.dp))
+
+            HorizontalDivider(color = palette.border.toComposeColor())
+            SectionTitle(stringResource(R.string.zenith_study_data))
+            Text(
+                "Your Zenith study progress — topics, tracks, plans and revision schedule — kept on this device only. Export it as a backup, or import a backup to replace what is here.",
+                color = palette.textDim.toComposeColor(), fontSize = 12.sp,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { exportZenithLauncher.launch("zenith-backup-${java.time.LocalDate.now()}.json") }) { Text(stringResource(R.string.export_zenith), fontSize = 13.sp) }
+                TextButton(onClick = { importZenithLauncher.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }) { Text(stringResource(R.string.import_zenith), fontSize = 13.sp) }
+            }
+            Spacer(Modifier.size(8.dp))
         }
     }
         // The dragged chip/section's floating copy: a pane-root sibling so the scroll never clips it.
@@ -766,6 +817,21 @@ fun PreferencesPane(
             }
             delay(16L)
         }
+    }
+    pendingZenith?.let { imported ->
+        AlertDialog(
+            onDismissRequest = { pendingZenith = null },
+            title = { Text(stringResource(R.string.import_zenith_title)) },
+            text = { Text(stringResource(R.string.import_zenith_confirm)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingZenith = null
+                    zenithStore.save(imported)
+                    editor.message = zenithContext.getString(R.string.zenith_imported)
+                }) { Text(stringResource(R.string.replace)) }
+            },
+            dismissButton = { TextButton(onClick = { pendingZenith = null }) { Text(stringResource(R.string.cancel)) } },
+        )
     }
 }
 

@@ -158,7 +158,7 @@ import kotlinx.coroutines.withTimeout
 import kotlin.math.roundToInt
 
 /** Which pane the backstage shows on the right. */
-enum class BackstageView { HOME, PREFERENCES, ABOUT, TRASH, REPO_IMPORT }
+enum class BackstageView { HOME, PREFERENCES, ABOUT, TRASH, REPO_IMPORT, ZENITH }
 
 /** Fires [onTripleTap] when invoked 3 times consecutively within 1.2 seconds. */
 @Composable
@@ -538,6 +538,7 @@ private fun BackstageSidebar(modifier: Modifier, nav: SidebarNav, onCollapse: ()
                 nav.onSelectView(BackstageView.TRASH)
             }
         }
+        Command(XnotesIcons.zenith, stringResource(R.string.zenith), selected = nav.view == BackstageView.ZENITH) { nav.onSelectView(BackstageView.ZENITH) }
         Command(XnotesIcons.sliders, stringResource(R.string.preferences), selected = nav.view == BackstageView.PREFERENCES) { nav.onSelectView(BackstageView.PREFERENCES) }
     }
 }
@@ -573,6 +574,7 @@ private fun BackstageRail(modifier: Modifier, nav: SidebarNav, onExpand: () -> U
             }
         }
         if (nav.trashCount >= 0) RailItem(XnotesIcons.trash, stringResource(R.string.trash), selected = nav.view == BackstageView.TRASH) { nav.onSelectView(BackstageView.TRASH) }
+        RailItem(XnotesIcons.zenith, stringResource(R.string.zenith), selected = nav.view == BackstageView.ZENITH) { nav.onSelectView(BackstageView.ZENITH) }
         RailItem(XnotesIcons.sliders, stringResource(R.string.preferences), selected = nav.view == BackstageView.PREFERENCES) { nav.onSelectView(BackstageView.PREFERENCES) }
     }
 }
@@ -628,6 +630,7 @@ private fun BackstageMain(
                 BackstageView.TRASH -> TrashPane(editor, sidebarOpen, onShowSidebar, onOpenPreferences)
                 BackstageView.ABOUT -> AboutPane()
                 BackstageView.REPO_IMPORT -> RepoImportPane(editor, onBack = onBackToHome)
+                BackstageView.ZENITH -> com.xnotes.zenith.ZenithPane(sidebarOpen, onShowSidebar)
             }
         }
     }
