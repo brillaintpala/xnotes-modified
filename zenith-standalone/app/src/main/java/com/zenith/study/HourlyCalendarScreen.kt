@@ -32,6 +32,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -180,7 +181,7 @@ private fun HourlyDayView(data: HourlyData, date: LocalDate, onDate: (LocalDate)
             items((0..23).toList(), key = { "hour-$it" }) { hour ->
                 val entry = entries[hour]
                 val selectedTags = data.tags.filter { it.id in entry.tags }
-                Row(Modifier.fillMaxWidth().background(if (hour == LocalDate.now().hour && date == today) AppPalette.AccentContainer.copy(alpha = .48f) else AppPalette.Surface)
+                Row(Modifier.fillMaxWidth().background(if (hour == LocalTime.now().hour && date == today) AppPalette.AccentContainer.copy(alpha = .48f) else AppPalette.Surface)
                     .padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("%02d:00".format(hour), Modifier.width(46.dp), color = AppPalette.TextMuted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
