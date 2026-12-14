@@ -59,6 +59,9 @@ fun HourlyCalendarScreen() {
     val factory = remember(repository) { HourlyViewModel.Factory(repository) }
     val vm: HourlyViewModel = viewModel(factory = factory)
     val state by vm.state.collectAsStateWithLifecycle()
+    DisposableEffect(vm) {
+        onDispose { vm.flushPendingNotes() }
+    }
     val colors = MaterialTheme.colorScheme
 
     Column(Modifier.fillMaxSize().background(colors.background).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

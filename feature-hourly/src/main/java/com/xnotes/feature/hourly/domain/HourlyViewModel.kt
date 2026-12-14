@@ -8,7 +8,10 @@ import com.xnotes.feature.hourly.data.HourRow
 import com.xnotes.feature.hourly.data.HourlyRepository
 import com.xnotes.feature.hourly.data.TagEntity
 import com.xnotes.feature.hourly.data.TagNode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +20,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+
+private const val NOTE_SAVE_DEBOUNCE_MS = 350L
 
 enum class HourlyTab { DAY, TRENDS }
 data class DaySummary(val logged: Int, val studyHours: Int, val sleepHours: Int, val perTag: Map<String, Int>)
@@ -40,6 +45,8 @@ data class HourlyUiState(
 )
 
 class HourlyViewModel(private val repository: HourlyRepository) : ViewModel() {
+    private data class NoteKey(val date: LocalDate, val hour: Int)
+
     private val selectedDate = MutableStateFlow(LocalDate.now())
     private val activeTab = MutableStateFlow(HourlyTab.DAY)
     private val range = MutableStateFlow(7)
@@ -48,6 +55,8 @@ class HourlyViewModel(private val repository: HourlyRepository) : ViewModel() {
     private val manage = MutableStateFlow(false)
     private val expanded = MutableStateFlow(emptySet<String>())
     private val notice = MutableStateFlow<String?>(null)
+    private val noteDrafts = MutableStateFlow<Map<NoteKey, String>>(emptyMap())
+    private val noteSaveJobs = mutableMapOf<NoteKey, Job>()
 
     private data class DayAndTags(
         val tree: List<TagNode>,
@@ -79,7 +88,8 @@ class HourlyViewModel(private val repository: HourlyRepository) : ViewModel() {
         val strip = (-3..3).map { day.date.plusDays(it.toLong()) }.map { date ->
             DayStripItem(date, date == today, date == day.date, date > today, base.stripCounts[date] ?: 0)
         }
-        val rangeModel = TrendsCalculator.compute(entries, tags, days, selectedFilters, today)
+        // The day editor does not need the trend model; avoid rebuilding a 30-day aggregation while logging hours.
+        val rangeModel = if (tab == HourlyTab.TRENDS) TrendsCalculator.compute(entries, tags, days, selectedFilters, today) else null
         HourlyUiState(
             selectedDate = day.date,
             isToday = day.date == today,
@@ -93,6 +103,9 @@ class HourlyViewModel(private val repository: HourlyRepository) : ViewModel() {
             allTags = tags,
             trends = rangeModel,
         )
+    }.combine(noteDrafts) { ui, drafts ->
+        val rows = ui.rows.map { row -> row.copy(note = drafts[NoteKey(ui.selectedDate, row.hour)] ?: row.note) }
+        ui.copy(rows = rows)
     }.combine(picker) { ui, pickerHour -> ui.copy(pickerOpenForHour = pickerHour) }
         .combine(manage) { ui, manageOpen -> ui.copy(manageTagsOpen = manageOpen) }
         .combine(expanded) { ui, expandedSet -> ui.copy(expandedParents = expandedSet) }
@@ -115,7 +128,39 @@ class HourlyViewModel(private val repository: HourlyRepository) : ViewModel() {
     fun closeManageTags() { manage.value = false }
     fun toggleExpanded(id: String) { expanded.value = if (id in expanded.value) expanded.value - id else expanded.value + id }
 
-    fun saveNote(hour: Int, text: String) = launchMutation { repository.saveNote(selectedDate.value, hour, text) }
+    /** Update the field immediately, but persist only after the user pauses typing. */
+    fun saveNote(hour: Int, text: String) {
+        if (hour !in 0..23) return
+        val key = NoteKey(selectedDate.value, hour)
+        noteDrafts.value = noteDrafts.value + (key to text)
+        scheduleNoteSave(key, text, NOTE_SAVE_DEBOUNCE_MS)
+    }
+
+    /** Flush any pending editor drafts when the calendar leaves composition. */
+    fun flushPendingNotes() {
+        noteDrafts.value.toMap().forEach { (key, text) -> scheduleNoteSave(key, text, 0) }
+    }
+
+    private fun scheduleNoteSave(key: NoteKey, text: String, delayMillis: Long) {
+        noteSaveJobs.remove(key)?.cancel()
+        lateinit var job: Job
+        job = viewModelScope.launch {
+            try {
+                if (delayMillis > 0) delay(delayMillis)
+                repository.saveNote(key.date, key.hour, text)
+                if (noteDrafts.value[key] == text) noteDrafts.value = noteDrafts.value - key
+                notice.value = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                notice.value = failure.message ?: "Could not save this hour’s note"
+            } finally {
+                if (noteSaveJobs[key] === job) noteSaveJobs.remove(key)
+            }
+        }
+        noteSaveJobs[key] = job
+    }
+
     fun toggleTag(hour: Int, id: String) = launchMutation { repository.toggleTag(selectedDate.value, hour, id) }
     fun clearHour(hour: Int) = launchMutation { repository.clearHour(selectedDate.value, hour) }
     fun addTag(name: String, color: String) = launchResult { repository.addTag(name, color) }

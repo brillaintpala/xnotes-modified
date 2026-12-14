@@ -24,15 +24,27 @@ import java.util.concurrent.TimeUnit
 private const val ZENITH_REVISION_CHANNEL = "zenith_revision_reminders"
 private const val ZENITH_REVISION_PREFIX = "zenith-revision-"
 
+private data class RevisionReminder(val id: String, val name: String, val subject: String, val date: String)
+
+private fun reminderSchedule(data: ZenithData): List<RevisionReminder> =
+    if (!data.revisionEnabled) emptyList()
+    else data.topics.mapNotNull { topic ->
+        topic.nextReviewAt?.takeIf(::validZenithDate)?.let { RevisionReminder(topic.id, topic.name, topic.subject, it) }
+    }.sortedBy(RevisionReminder::id)
+
 internal fun syncZenithRevisionReminders(context: Context, previous: ZenithData?, next: ZenithData) {
+    val scheduled = reminderSchedule(next)
+    // Topic progress, attendance, and notes change often; don't cancel/re-enqueue every reminder
+    // unless the actual notification payload or its due date changed.
+    if (previous != null && reminderSchedule(previous) == scheduled) return
+
     val workManager = WorkManager.getInstance(context.applicationContext)
-    val scheduled = if (next.revisionEnabled) next.topics.filter { it.nextReviewAt != null && validZenithDate(it.nextReviewAt) } else emptyList()
-    val scheduledIds = scheduled.map { it.id }.toSet()
+    val scheduledIds = scheduled.map(RevisionReminder::id).toSet()
     previous?.topics.orEmpty().filter { it.nextReviewAt != null && it.id !in scheduledIds }.forEach { topic ->
         workManager.cancelUniqueWork(ZENITH_REVISION_PREFIX + topic.id)
     }
     scheduled.forEach { topic ->
-        val date = LocalDate.parse(requireNotNull(topic.nextReviewAt))
+        val date = LocalDate.parse(topic.date)
         val dueAt = date.atTime(9, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val delay = (dueAt - System.currentTimeMillis()).coerceAtLeast(0)
         val request = OneTimeWorkRequestBuilder<ZenithRevisionReminderWorker>()
