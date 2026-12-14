@@ -22,6 +22,12 @@ val defaultHourlyTags = listOf(
 data class TagNode(val tag: TagEntity, val subs: List<TagEntity>)
 data class HourRow(val hour: Int, val note: String = "", val tagIds: List<String> = emptyList())
 data class DayUiModel(val date: LocalDate, val rows: List<HourRow>)
+data class DayCalendarSnapshot(
+    val tree: List<TagNode>,
+    val tags: List<TagEntity>,
+    val day: DayUiModel,
+    val stripCounts: Map<LocalDate, Int>,
+)
 
 object HourlyTagPolicy {
     fun toggle(tags: List<TagEntity>, selected: Set<String>, tagId: String): Set<String> {
@@ -43,29 +49,34 @@ class HourlyRepository(private val tagDao: TagDao, private val dayDao: DayDao) {
 
     suspend fun seedDefaults() = tagDao.insertTags(defaultHourlyTags)
 
-    fun observeTagTree(): Flow<List<TagNode>> = tagDao.observeAll().map { tags ->
-        val children = tags.filter { it.parentId != null }.groupBy { it.parentId }
-        tags.filter { it.parentId == null }.map { TagNode(it, children[it.id].orEmpty().sortedBy(TagEntity::sortOrder)) }
-    }
-
-    fun observeTags(): Flow<List<TagEntity>> = tagDao.observeAll()
-
-    fun observeDay(date: LocalDate): Flow<DayUiModel> {
+    fun observeDaySnapshot(date: LocalDate): Flow<DayCalendarSnapshot> {
         val dateKey = date.toString()
-        return combine(tagDao.observeAll(), dayDao.observeEntries(dateKey)) { tags, records ->
+        val from = date.minusDays(3).toString()
+        val to = date.plusDays(3).toString()
+        return combine(
+            tagDao.observeAll(),
+            dayDao.observeEntries(dateKey),
+            dayDao.observeLoggedHourCounts(from, to),
+        ) { tags, records, counts ->
+            val children = tags.filter { it.parentId != null }.groupBy { it.parentId }
+            val tree = tags.filter { it.parentId == null }
+                .map { TagNode(it, children[it.id].orEmpty().sortedBy(TagEntity::sortOrder)) }
             val byHour = records.groupBy { it.hour }
+            val tagById = tags.associateBy(TagEntity::id)
+            val tagOrder = tags.mapIndexed { index, tag -> tag.id to index }.toMap()
             val rows = (0..23).map { hour ->
                 val items = byHour[hour].orEmpty()
-                val tagIds = items.mapNotNull { it.tagId }.distinct().toMutableSet()
-                items.mapNotNull { record -> record.tagId?.let { id -> tags.firstOrNull { it.id == id }?.parentId } }
+                val tagIds = items.mapNotNull { it.tagId }.toMutableSet()
+                items.mapNotNull { record -> record.tagId?.let { tagById[it]?.parentId } }
                     .forEach(tagIds::add)
-                HourRow(hour, items.firstOrNull()?.note.orEmpty(), tagIds.sortedBy { id -> tags.indexOfFirst { it.id == id }.let { if (it < 0) Int.MAX_VALUE else it } })
+                HourRow(hour, items.firstOrNull()?.note.orEmpty(), tagIds.sortedBy { tagOrder[it] ?: Int.MAX_VALUE })
             }
-            DayUiModel(date, rows)
+            DayCalendarSnapshot(tree, tags, DayUiModel(date, rows), counts.associate { LocalDate.parse(it.date) to it.count })
         }
     }
 
-    fun observeRange(from: LocalDate, to: LocalDate): Flow<List<HourlyEntryRecord>> = dayDao.observeEntriesBetween(from.toString(), to.toString())
+    fun observeTrendEntries(from: LocalDate, to: LocalDate): Flow<List<HourTagCrossRef>> =
+        dayDao.observeTrendTagsBetween(from.toString(), to.toString())
 
     fun observeStripCounts(from: LocalDate, to: LocalDate): Flow<Map<LocalDate, Int>> =
         dayDao.observeLoggedHourCounts(from.toString(), to.toString()).map { rows -> rows.associate { LocalDate.parse(it.date) to it.count } }

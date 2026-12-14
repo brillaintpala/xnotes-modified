@@ -73,7 +73,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -168,7 +167,7 @@ import kotlin.math.roundToInt
 val LocalZenithRevisionRequest = compositionLocalOf { 0 }
 
 /** Which pane the backstage shows on the right. */
-enum class BackstageView { HOME, ZENITH, PREFERENCES, ABOUT, TRASH, REPO_IMPORT }
+enum class BackstageView { HOME, ZENITH, HOURLY_CALENDAR, PREFERENCES, ABOUT, TRASH, REPO_IMPORT }
 
 /** Fires [onTripleTap] when invoked 3 times consecutively within 1.2 seconds. */
 @Composable
@@ -522,6 +521,7 @@ private fun BackstageSidebar(modifier: Modifier, nav: SidebarNav, onCollapse: ()
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             Command(XnotesIcons.home, stringResource(R.string.home), selected = nav.homeSelected) { nav.onHome() }
             Command(XnotesIcons.clock, stringResource(R.string.zenith), selected = nav.view == BackstageView.ZENITH) { nav.onSelectView(BackstageView.ZENITH) }
+            Command(XnotesIcons.tableEdit, stringResource(R.string.hourly_calendar), selected = nav.view == BackstageView.HOURLY_CALENDAR) { nav.onSelectView(BackstageView.HOURLY_CALENDAR) }
             nav.recent?.let { on -> Command(XnotesIcons.clock, stringResource(R.string.recent), selected = on) { nav.onRecent() } }
             if (nav.colors.isNotEmpty()) {
                 SidebarLabel(stringResource(R.string.toolbar_colours))
@@ -570,6 +570,7 @@ private fun BackstageRail(modifier: Modifier, nav: SidebarNav, onExpand: () -> U
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
             RailItem(XnotesIcons.home, stringResource(R.string.home), selected = nav.homeSelected) { nav.onHome() }
             RailItem(XnotesIcons.clock, stringResource(R.string.zenith), selected = nav.view == BackstageView.ZENITH) { nav.onSelectView(BackstageView.ZENITH) }
+            RailItem(XnotesIcons.tableEdit, stringResource(R.string.hourly_calendar), selected = nav.view == BackstageView.HOURLY_CALENDAR) { nav.onSelectView(BackstageView.HOURLY_CALENDAR) }
             nav.recent?.let { on -> RailItem(XnotesIcons.clock, stringResource(R.string.recent), selected = on) { nav.onRecent() } }
             if (nav.pins.isNotEmpty()) Spacer(Modifier.height(8.dp))
             nav.pins.forEachIndexed { i, pin ->
@@ -637,6 +638,7 @@ private fun BackstageMain(
             when (view) {
                 BackstageView.HOME -> HomePane(editor, calls, createMode, onCreateMode, sidebarOpen, onShowSidebar, link, onOpenRepoImport)
                 BackstageView.ZENITH -> ZenithPane()
+                BackstageView.HOURLY_CALENDAR -> HourlyCalendarScreen()
                 BackstageView.PREFERENCES -> PreferencesPane(editor, compact, sidebarOpen, onShowSidebar, onBackToHome, onImportCodeTheme, onImportFont, onBackup)
                 BackstageView.TRASH -> TrashPane(editor, sidebarOpen, onShowSidebar, onOpenPreferences)
                 BackstageView.ABOUT -> AboutPane()
@@ -646,12 +648,9 @@ private fun BackstageMain(
     }
 }
 
-private enum class ZenithSection { STUDY_PLANNER, HOURLY_CALENDAR }
-
-/** Zenith's original planner remains the main tab; the Hourly Calendar is an added child tab. */
+/** Zenith's original study system; Hourly Calendar is a separate Backstage destination. */
 @Composable
 private fun ZenithPane() {
-    var section by remember { mutableStateOf(ZenithSection.STUDY_PLANNER) }
     val palette = LocalPalette.current
     val revisionRequest = LocalZenithRevisionRequest.current
     val context = LocalContext.current
@@ -659,7 +658,6 @@ private fun ZenithPane() {
         Room.databaseBuilder(context.applicationContext, ZenithDatabase::class.java, "zenith-study.db").build()
     }
     val ownerScope = rememberCoroutineScope()
-    val tabStateHolder = rememberSaveableStateHolder()
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
@@ -672,31 +670,9 @@ private fun ZenithPane() {
                 Text("Your independent study system", color = palette.textDim.toComposeColor(), style = MaterialTheme.typography.bodySmall)
             }
         }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            listOf(ZenithSection.STUDY_PLANNER to "Study Planner", ZenithSection.HOURLY_CALENDAR to "Hourly Calendar").forEach { (item, label) ->
-                val selected = section == item
-                Text(
-                    label,
-                    Modifier.clip(MaterialTheme.shapes.large.nested(ROW_INSET, LocalDensity.current))
-                        .background(if (selected) palette.selectionBackground.toComposeColor() else palette.panel.toComposeColor())
-                        .clickable { section = item }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    color = (if (selected) palette.selectionForeground else palette.text).toComposeColor(),
-                    style = MaterialTheme.typography.labelLarge,
-                )
-            }
-        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            tabStateHolder.SaveableStateProvider(section.name) {
-                when (section) {
-                    ZenithSection.STUDY_PLANNER -> ZenithTheme {
-                        ZenithScreen(database.zenithStateDao(), ownerScope, revisionRequest)
-                    }
-                    ZenithSection.HOURLY_CALENDAR -> HourlyCalendarScreen()
-                }
+            ZenithTheme {
+                ZenithScreen(database.zenithStateDao(), ownerScope, revisionRequest)
             }
         }
     }

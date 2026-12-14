@@ -3,8 +3,8 @@ package com.xnotes.feature.hourly.domain
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.xnotes.feature.hourly.data.DayUiModel
 import com.xnotes.feature.hourly.data.HourRow
+import com.xnotes.feature.hourly.data.HourTagCrossRef
 import com.xnotes.feature.hourly.data.HourlyRepository
 import com.xnotes.feature.hourly.data.TagEntity
 import com.xnotes.feature.hourly.data.TagNode
@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -58,26 +59,18 @@ class HourlyViewModel(private val repository: HourlyRepository) : ViewModel() {
     private val noteDrafts = MutableStateFlow<Map<NoteKey, String>>(emptyMap())
     private val noteSaveJobs = mutableMapOf<NoteKey, Job>()
 
-    private data class DayAndTags(
-        val tree: List<TagNode>,
-        val tags: List<TagEntity>,
-        val day: DayUiModel,
-        val stripCounts: Map<LocalDate, Int>,
-    )
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val dayAndTags = selectedDate.flatMapLatest { date -> repository.observeDaySnapshot(date) }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val dayAndTags = selectedDate.flatMapLatest { date ->
-        combine(
-            repository.observeTagTree(), repository.observeTags(), repository.observeDay(date),
-            repository.observeStripCounts(date.minusDays(3), date.plusDays(3)),
-        ) { tree, tags, day, stripCounts -> DayAndTags(tree, tags, day, stripCounts) }
-    }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private val rangeEntries = range.flatMapLatest { days ->
-        val end = LocalDate.now()
-        repository.observeRange(end.minusDays((days - 1).toLong()), end)
-    }
+    private val rangeEntries = combine(activeTab, range) { tab, days -> tab to days }
+        .flatMapLatest { (tab, days) ->
+            if (tab != HourlyTab.TRENDS) flowOf(emptyList<HourTagCrossRef>())
+            else {
+                val end = LocalDate.now()
+                repository.observeTrendEntries(end.minusDays((days - 1).toLong()), end)
+            }
+        }
 
     val state: StateFlow<HourlyUiState> = combine(dayAndTags, activeTab, range, filters, rangeEntries) { base, tab, days, selectedFilters, entries ->
         val tree = base.tree

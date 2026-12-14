@@ -6,7 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
-import com.xnotes.feature.hourly.data.HourlyEntryRecord
+import com.xnotes.feature.hourly.data.HourTagCrossRef
 
 class HourlyPolicyTest {
     private val tags = listOf(
@@ -33,10 +33,9 @@ class HourlyPolicyTest {
         val today = LocalDate.of(2026, 12, 13)
         val date = today.toString()
         val entries = listOf(
-            HourlyEntryRecord(date, 8, "physics", "study"),
-            HourlyEntryRecord(date, 8, "physics", "study_physics"),
-            HourlyEntryRecord(date, 9, "eat", "eat"),
-            HourlyEntryRecord(date, 10, "note only", null),
+            HourTagCrossRef(date, 8, "study"),
+            HourTagCrossRef(date, 8, "study_physics"),
+            HourTagCrossRef(date, 9, "eat"),
         )
         val all = TrendsCalculator.compute(entries, tags, 7, emptySet(), today)
         assertEquals(2, all.perDayCounts.last().matchingHours)

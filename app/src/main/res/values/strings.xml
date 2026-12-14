@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name" translatable="false">Notepad</string>
     <string name="zenith">Zenith</string>
+    <string name="hourly_calendar">Hourly Calendar</string>
 
     <!-- Tools and toolbar items -->
     <string name="tool_pen">Pen</string>

@@ -71,8 +71,8 @@ interface DayDao {
     @Query("SELECT * FROM hourly_hours WHERE dayDate=:date ORDER BY hour") fun observeHours(date: String): Flow<List<HourEntity>>
     @Query("SELECT h.dayDate AS dayDate, h.hour AS hour, h.note AS note, x.tagId AS tagId FROM hourly_hours h LEFT JOIN hourly_hour_tags x ON h.dayDate=x.dayDate AND h.hour=x.hour WHERE h.dayDate=:date ORDER BY h.hour")
     fun observeEntries(date: String): Flow<List<HourlyEntryRecord>>
-    @Query("SELECT h.dayDate AS dayDate, h.hour AS hour, h.note AS note, x.tagId AS tagId FROM hourly_hours h LEFT JOIN hourly_hour_tags x ON h.dayDate=x.dayDate AND h.hour=x.hour WHERE h.dayDate BETWEEN :from AND :to ORDER BY h.dayDate, h.hour")
-    fun observeEntriesBetween(from: String, to: String): Flow<List<HourlyEntryRecord>>
+    @Query("SELECT dayDate, hour, tagId FROM hourly_hour_tags WHERE dayDate BETWEEN :from AND :to ORDER BY dayDate, hour, tagId")
+    fun observeTrendTagsBetween(from: String, to: String): Flow<List<HourTagCrossRef>>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertHour(hour: HourEntity)
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun ensureHour(hour: HourEntity)
     @Query("SELECT tagId FROM hourly_hour_tags WHERE dayDate=:date AND hour=:hour") suspend fun tagIds(date: String, hour: Int): List<String>

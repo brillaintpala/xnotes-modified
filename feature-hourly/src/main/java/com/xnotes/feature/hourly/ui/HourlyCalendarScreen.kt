@@ -47,7 +47,7 @@ import java.util.Locale
 
 internal val paletteColors = listOf("#f59e0b", "#ef4444", "#ec4899", "#a855f7", "#6366f1", "#3b82f6", "#0ea5e9", "#22d3ee", "#14b8a6", "#10b981", "#84cc16", "#eab308")
 
-/** Zenith's Hourly Calendar route. It deliberately reads MaterialTheme so Xnotes appearance changes are reflected immediately. */
+/** Standalone Hourly Calendar destination. It reads MaterialTheme so Xnotes appearance changes apply immediately. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HourlyCalendarScreen() {
@@ -67,7 +67,7 @@ fun HourlyCalendarScreen() {
     Column(Modifier.fillMaxSize().background(colors.background).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f)) {
-                Text("ZENITH", style = MaterialTheme.typography.labelSmall, color = colors.primary, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                Text("DAILY TIME LOG", style = MaterialTheme.typography.labelSmall, color = colors.primary, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                 Text("Hourly Calendar", style = MaterialTheme.typography.headlineSmall, color = colors.onBackground)
             }
             if (state.activeTab == HourlyTab.DAY) {

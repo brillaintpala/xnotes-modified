@@ -54,6 +54,7 @@ internal fun ZenithPlanner(
     onDeletePlan: (ZenithStudyPlan) -> Unit,
 ) {
     var creating by remember { mutableStateOf(false) }
+    val topicsById = remember(data.topics) { data.topics.associateBy { it.id } }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -70,7 +71,14 @@ internal fun ZenithPlanner(
         } else {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 18.dp)) {
                 items(data.plans, key = { it.id }) { plan ->
-                    val dueDates = runCatching { zenithPlanDueDates(plan.startDate, plan.chapters) }.getOrNull().orEmpty()
+                    val chapterDetails = remember(plan, topicsById, data.tracks) {
+                        val dueDates = runCatching { zenithPlanDueDates(plan.startDate, plan.chapters) }.getOrNull().orEmpty()
+                        plan.chapters.mapIndexed { index, chapter ->
+                            val topic = topicsById[chapter.topicId]
+                            Triple(topic, dueDates.getOrNull(index)?.format(DateTimeFormatter.ISO_LOCAL_DATE) ?: "Date unavailable",
+                                topic?.let { zenithTopicPercent(it, data.tracks) } ?: 0)
+                        }
+                    }
                     Surface(color = AppPalette.Surface, shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp), border = BorderStroke(1.dp, AppPalette.Border), modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -80,10 +88,8 @@ internal fun ZenithPlanner(
                                 }
                                 IconButton(onClick = { onDeletePlan(plan) }) { Icon(Icons.Default.DeleteOutline, "Delete plan", tint = AppPalette.Danger) }
                             }
-                            plan.chapters.forEachIndexed { index, chapter ->
-                                val topic = data.topics.firstOrNull { it.id == chapter.topicId }
-                                val deadline = dueDates.getOrNull(index)?.format(DateTimeFormatter.ISO_LOCAL_DATE) ?: "Date unavailable"
-                                val completion = topic?.let { zenithTopicPercent(it, data.tracks) } ?: 0
+                            chapterDetails.forEachIndexed { index, (topic, deadline, completion) ->
+                                val chapter = plan.chapters[index]
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                                     Text("${index + 1}.", Modifier.padding(end = 8.dp), color = AppPalette.Accent, fontWeight = FontWeight.Bold)
                                     Column(Modifier.weight(1f)) {
@@ -119,7 +125,8 @@ private fun ZenithCreatePlanDialog(
     var menuExpanded by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     val sequence = remember { mutableStateListOf<ZenithPlanChapter>() }
-    val selectedTopic = topics.firstOrNull { it.id == selectedTopicId }
+    val topicsById = remember(topics) { topics.associateBy { it.id } }
+    val selectedTopic = topicsById[selectedTopicId]
     val parsedStart = runCatching { LocalDate.parse(startDate) }.getOrNull()
     val dueDates = if (parsedStart != null) runCatching { zenithPlanDueDates(startDate, sequence) }.getOrNull().orEmpty() else emptyList()
 
@@ -162,7 +169,7 @@ private fun ZenithCreatePlanDialog(
                 Text("Sequence · each deadline is the cumulative duration from the start date.", color = AppPalette.TextMuted, style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
                 if (sequence.isEmpty()) Text("Add at least one chapter to build the chain.", color = AppPalette.TextMuted, style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
                 sequence.forEachIndexed { index, chapter ->
-                    val topic = topics.firstOrNull { it.id == chapter.topicId }
+                    val topic = topicsById[chapter.topicId]
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("${index + 1}. ${topic?.name ?: "Chapter"}", maxLines = 2, overflow = TextOverflow.Ellipsis)

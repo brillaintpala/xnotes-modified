@@ -3717,7 +3717,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
 
     /** The match to stay on when a scan reruns because the note changed. */
     private var searchKeep: SearchHit? = null
-    private var searchStampSeen = 0L
+    private var searchContentVersionSeen = -1
 
     /** A fresh query's first match is brought into view once it is known (an edit's rerun stays put). */
     private var searchReveal = false
@@ -3754,7 +3754,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
     fun openSearchSession() {
         if (search != null) return
         search = SearchSession(searchCorpus(pdfSource), searchUi, searchWorker).also { it.onResults = ::onSearchResults }
-        searchStampSeen = searchStamp()
+        searchContentVersionSeen = contentVersion
         runSearch(now = true)
     }
 
@@ -3833,24 +3833,13 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         }
     }
 
-    /** Changes whenever what a search reads does: the flow, the page list, a text box. */
-    private fun searchStamp(): Long {
-        var stamp = flowStamp()
-        for (p in state.document.pages) {
-            stamp = stamp * 31 + System.identityHashCode(p) + (p.pdfKey ?: -1)
-            for (item in p.items) {
-                if (item is com.xnotes.core.model.TextItem) stamp = stamp * 31 + System.identityHashCode(item) + item.text.hashCode()
-            }
-        }
-        return stamp
-    }
-
-    /** Looks again when an edit changed what the open search reads, staying on the match it was on. */
+    /**
+     * [refreshContent] advances this version for every searchable document edit. Using it directly
+     * avoids hashing every page and text box on the UI thread whenever an open search is refreshed.
+     */
     private fun refreshSearch() {
-        if (search == null) return
-        val stamp = searchStamp()
-        if (stamp == searchStampSeen) return
-        searchStampSeen = stamp
+        if (search == null || searchContentVersionSeen == contentVersion) return
+        searchContentVersionSeen = contentVersion
         runSearch(now = false, keep = searchCurrent)
     }
 

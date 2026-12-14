@@ -3,18 +3,19 @@ package com.zenith.study
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
+internal fun zenithTopicSearchText(topic: ZenithTopic, definitions: List<ZenithTrackDefinition>): String = buildString {
+    append(topic.name).append(' ').append(topic.subject).append(' ').append(topic.notes)
+    definitions.forEach { field ->
+        append(' ').append(field.label)
+        topic.tracks[field.key]?.let { append(' ').append(it.value).append(' ').append(it.done).append(' ').append(it.total) }
+    }
+    if (topic.emergency) append(" emergency urgent")
+}
+
 internal fun zenithTopicMatches(topic: ZenithTopic, query: String, definitions: List<ZenithTrackDefinition>): Boolean {
     val needle = query.trim().lowercase()
     if (needle.isBlank()) return true
-    val searchable = buildString {
-        append(topic.name).append(' ').append(topic.subject).append(' ').append(topic.notes)
-        definitions.forEach { field ->
-            append(' ').append(field.label)
-            topic.tracks[field.key]?.let { append(' ').append(it.value).append(' ').append(it.done).append(' ').append(it.total) }
-        }
-        if (topic.emergency) append(" emergency urgent")
-    }
-    return searchable.contains(needle, ignoreCase = true)
+    return zenithTopicSearchText(topic, definitions).contains(needle, ignoreCase = true)
 }
 
 internal fun zenithTrackPercent(track: ZenithTrackProgress, mode: String): Int = if (mode == "sessions") {
@@ -95,14 +96,15 @@ internal fun isZenithReviewDue(topic: ZenithTopic, today: LocalDate, definitions
     definitions.isNotEmpty() && topic.nextReviewAt?.let { validZenithDate(it) && LocalDate.parse(it) <= today } == true
 
 internal fun zenithStudyStreak(attendance: Set<String>, today: LocalDate): Int {
-    val dates = attendance.filter(::validZenithDate).map { LocalDate.parse(it) }.toSet()
+    // Attendance is validated when it enters the model; ISO date membership avoids reparsing up to
+    // 4,000 dates every time the dashboard is recomposed.
     var cursor = when {
-        today in dates -> today
-        today.minusDays(1) in dates -> today.minusDays(1)
+        today.toString() in attendance -> today
+        today.minusDays(1).toString() in attendance -> today.minusDays(1)
         else -> return 0
     }
     var count = 0
-    while (cursor in dates) {
+    while (cursor.toString() in attendance) {
         count++
         cursor = cursor.minusDays(1)
     }

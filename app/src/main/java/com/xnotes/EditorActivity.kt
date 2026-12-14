@@ -403,7 +403,7 @@ private fun EditorScreen(
     }
     // Backstage is the root of the stack; the editor is pushed on top only when a note is open
     // (editor.noteOpen). Every launch starts on backstage.
-    var backstageView by remember { mutableStateOf(if (openZenithRevisionRequest > 0) com.xnotes.ui.BackstageView.ZENITH else com.xnotes.ui.BackstageView.HOME) }
+    var backstageView by remember { mutableStateOf(if (openZenithRevisionRequest > 0) com.xnotes.ui.BackstageView.ZENITH else com.xnotes.ui.BackstageView.HOURLY_CALENDAR) }
     LaunchedEffect(openZenithRevisionRequest) {
         if (openZenithRevisionRequest > 0) backstageView = com.xnotes.ui.BackstageView.ZENITH
     }

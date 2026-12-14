@@ -40,6 +40,8 @@ import android.net.Uri
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
@@ -61,8 +63,11 @@ internal fun ZenithScreen(
     val context = LocalContext.current
     val writeMutex = remember(dao) { Mutex() }
     var data by remember(dao) { mutableStateOf<ZenithData?>(null) }
+    var persistedData by remember(dao) { mutableStateOf<ZenithData?>(null) }
+    val pendingSaveJob = remember(dao) { arrayOfNulls<Job>(1) }
     var page by rememberSaveable(dao) { mutableStateOf(if ((context as? android.app.Activity)?.intent?.getBooleanExtra("openZenithRevision", false) == true) "Revision" else "Dashboard") }
     var query by rememberSaveable(dao) { mutableStateOf("") }
+    var searchIndex by remember(dao) { mutableStateOf<Pair<ZenithData, Map<String, String>>?>(null) }
     var selectedSubject by rememberSaveable(dao) { mutableStateOf("All") }
     var topicDialog by remember { mutableStateOf<ZenithTopic?>(null) }
     val reminderTopicId = (context as? android.app.Activity)?.intent?.getStringExtra("zenithTopicId")
@@ -77,14 +82,20 @@ internal fun ZenithScreen(
 
     LaunchedEffect(dao) {
         try {
-            val saved = dao.get(ZENITH_STATE_KEY)
-            val loaded = saved?.let { decodeZenithData(it.json) } ?: defaultZenithData()
-            if (saved == null) dao.put(ZenithStateEntity(json = encodeZenithData(loaded)))
+            val saved = withContext(Dispatchers.IO) { dao.get(ZENITH_STATE_KEY) }
+            val loaded = withContext(Dispatchers.Default) {
+                saved?.let { decodeZenithData(it.json) } ?: defaultZenithData()
+            }
+            if (saved == null) {
+                val starterJson = withContext(Dispatchers.Default) { encodeZenithData(loaded) }
+                dao.put(ZenithStateEntity(json = starterJson))
+            }
+            persistedData = loaded
             data = loaded
-            syncZenithRevisionReminders(context, null, loaded)
+            withContext(Dispatchers.IO) { syncZenithRevisionReminders(context, null, loaded) }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) {
-            val defaults = defaultZenithData()
+            val defaults = withContext(Dispatchers.Default) { defaultZenithData() }
             data = defaults
             status = "Could not read stored Zenith progress. A fresh local starter set is shown; existing saved data was left untouched."
         }
@@ -105,24 +116,32 @@ internal fun ZenithScreen(
         val previous = data
         data = next
         status = "Saved on this device. Zenith progress is not uploaded or synced."
+        val previousReviewDates = previous?.topics?.associate { it.id to it.nextReviewAt }.orEmpty()
         val newlyScheduled = previous != null && next.topics.any { topic ->
-            topic.nextReviewAt != null && previous.topics.firstOrNull { it.id == topic.id }?.nextReviewAt == null
+            topic.nextReviewAt != null && previousReviewDates[topic.id] == null
         }
         val revisionReenabled = previous?.revisionEnabled == false && next.revisionEnabled && next.topics.any { it.nextReviewAt != null }
         if ((newlyScheduled || revisionReenabled) && android.os.Build.VERSION.SDK_INT >= 33 &&
             androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
-        scope.launch {
+        // Slider/text edits can emit many successive snapshots. Keep UI updates immediate, but
+        // serialize and persist only the last snapshot after a short idle window.
+        pendingSaveJob[0]?.cancel()
+        pendingSaveJob[0] = scope.launch {
             try {
-                var saved = next
-                writeMutex.withLock {
-                    saved = data ?: next
-                    dao.put(ZenithStateEntity(json = encodeZenithData(saved)))
-                }
-                syncZenithRevisionReminders(context, previous, saved)
+                delay(220)
+                val snapshot = data ?: next
+                val json = withContext(Dispatchers.Default) { encodeZenithData(snapshot) }
+                val prior = persistedData
+                writeMutex.withLock { dao.put(ZenithStateEntity(json = json)) }
+                persistedData = snapshot
+                withContext(Dispatchers.IO) { syncZenithRevisionReminders(context, prior, snapshot) }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { status = "Could not save Zenith progress. Keep the app open and try again." }
+            finally {
+                if (pendingSaveJob[0] === kotlinx.coroutines.currentCoroutineContext()[Job]) pendingSaveJob[0] = null
+            }
         }
     }
 
@@ -165,6 +184,13 @@ internal fun ZenithScreen(
     }
 
     val current = data
+    LaunchedEffect(current?.topics, current?.tracks) {
+        val source = current ?: return@LaunchedEffect
+        val index = withContext(Dispatchers.Default) {
+            source.topics.associate { it.id to zenithTopicSearchText(it, source.tracks) }
+        }
+        searchIndex = source to index
+    }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             zenithPages.forEach { label ->
@@ -180,7 +206,11 @@ internal fun ZenithScreen(
         if (current == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = AppPalette.Accent) }
         } else if (query.isNotBlank()) {
-            val matches = current.topics.filter { zenithTopicMatches(it, query, current.tracks) }
+            val indexed = searchIndex?.takeIf { it.first.topics === current.topics && it.first.tracks === current.tracks }?.second
+            val needle = query.trim().lowercase()
+            val matches = current.topics.filter { topic ->
+                (indexed?.get(topic.id) ?: zenithTopicSearchText(topic, current.tracks)).contains(needle, ignoreCase = true)
+            }
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Search results · ${matches.size} topics", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 if (matches.isEmpty()) ZenithEmptyState("No matching topics", "Try a chapter, subject, note, or one of your custom progress fields.")
@@ -224,6 +254,7 @@ internal fun ZenithScreen(
                 "Revision" -> if (current.revisionEnabled) current.topics.filter { it.nextReviewAt != null }.sortedBy { it.nextReviewAt } else emptyList()
                 else -> current.topics
             }.filter { selectedSubject == "All" || it.subject == selectedSubject }
+            val topicsBySubject = remember(visibleTopics) { visibleTopics.groupBy { it.subject } }
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
@@ -245,9 +276,9 @@ internal fun ZenithScreen(
                             )
                         } else LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
                             if (selectedSubject == "All" && query.isBlank() && page == "All Topics") {
-                                zenithSubjects.filter { subject -> visibleTopics.any { it.subject == subject } }.forEach { subject ->
+                                zenithSubjects.filter { subject -> subject in topicsBySubject }.forEach { subject ->
                                     item(key = "subject-$subject") { Text(subject.uppercase(), Modifier.padding(top = 10.dp, start = 4.dp), color = AppPalette.Accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold) }
-                                    items(visibleTopics.filter { it.subject == subject }, key = { it.id }) { topic ->
+                                    items(topicsBySubject[subject].orEmpty(), key = { it.id }) { topic ->
                                         ZenithTopicRow(topic, current.tracks, page, onClick = { topicDialog = topic }, onReview = { changeTopic(advanceZenithReview(topic, LocalDate.now(), current.intervalsDays)) })
                                     }
                                 }
@@ -315,10 +346,16 @@ internal fun ZenithScreen(
 @Composable
 private fun ZenithDashboard(data: ZenithData, onCheckIn: () -> Unit, onClassCountChange: (Int) -> Unit, onQuestionCountChange: (Int) -> Unit, onOpenRevision: () -> Unit, onOpenTopics: () -> Unit) {
     val today = LocalDate.now()
-    val streak = zenithStudyStreak(data.attendance, today)
-    val points = data.topics.sumOf { zenithPoints(it, data.tracks) }
-    val due = if (data.revisionEnabled) data.topics.filter { isZenithReviewDue(it, today, data.tracks) } else emptyList()
-    val complete = data.topics.count { zenithTopicStatus(it, data.tracks) == "done" }
+    val streak = remember(data.attendance, today) { zenithStudyStreak(data.attendance, today) }
+    val points = remember(data.topics, data.tracks) { data.topics.sumOf { zenithPoints(it, data.tracks) } }
+    val due = remember(data.topics, data.tracks, data.revisionEnabled, today) {
+        if (data.revisionEnabled) data.topics.filter { isZenithReviewDue(it, today, data.tracks) } else emptyList()
+    }
+    val complete = remember(data.topics, data.tracks) { data.topics.count { zenithTopicStatus(it, data.tracks) == "done" } }
+    val subjectGroups = remember(data.topics) { data.topics.groupBy { it.subject } }
+    val subjectPercents = remember(data.topics, data.tracks) {
+        subjectGroups.mapValues { (_, topics) -> topics.map { zenithTopicPercent(it, data.tracks) }.average().toInt() }
+    }
     val checkedIn = today.toString() in data.attendance
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("YOUR PREP, IN FOCUS", color = AppPalette.Accent, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
@@ -369,10 +406,9 @@ private fun ZenithDashboard(data: ZenithData, onCheckIn: () -> Unit, onClassCoun
             }
             TextButton(onClick = onOpenRevision) { Text("Open queue") }
         }
-        val subjects = data.topics.map { it.subject }.distinct()
-        subjects.forEach { subject ->
-            val group = data.topics.filter { it.subject == subject }
-            val percent = if (group.isEmpty()) 0 else group.map { zenithTopicPercent(it, data.tracks) }.average().toInt()
+        subjectGroups.keys.forEach { subject ->
+            val group = subjectGroups[subject].orEmpty()
+            val percent = subjectPercents[subject] ?: 0
             Surface(Modifier.fillMaxWidth(), color = AppPalette.Surface, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, AppPalette.Border)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -435,9 +471,10 @@ private fun ZenithStatCard(title: String, value: String, icon: androidx.compose.
 
 @Composable
 private fun ZenithTopicRow(topic: ZenithTopic, tracks: List<ZenithTrackDefinition>, page: String, onClick: () -> Unit, onReview: () -> Unit) {
-    val percent = zenithTopicPercent(topic, tracks)
-    val status = zenithTopicStatus(topic, tracks)
-    val reviewDue = isZenithReviewDue(topic, LocalDate.now(), tracks)
+    val percent = remember(topic, tracks) { zenithTopicPercent(topic, tracks) }
+    val status = remember(topic, tracks) { zenithTopicStatus(topic, tracks) }
+    val today = LocalDate.now()
+    val reviewDue = remember(topic, tracks, today) { isZenithReviewDue(topic, today, tracks) }
     Surface(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         color = AppPalette.Surface,
