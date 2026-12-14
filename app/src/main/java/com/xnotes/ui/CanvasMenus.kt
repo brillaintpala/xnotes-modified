@@ -615,6 +615,7 @@ interface LongPressMenuHost {
  */
 @Composable
 fun LongPressMenu(host: LongPressMenuHost, onInsertImageAt: (com.xnotes.core.geometry.Pt) -> Unit) {
+    val context = LocalContext.current
     var boardPoint by remember(host) { mutableStateOf<com.xnotes.core.geometry.Pt?>(null) }
     val target = host.contextMenu
     if (target != null) {
@@ -637,6 +638,7 @@ fun LongPressMenu(host: LongPressMenuHost, onInsertImageAt: (com.xnotes.core.geo
                     // particular, "Paste image" must not silently insert only the most recent
                     // clipboard image when the user is trying to choose from their cut history.
                     MenuItem(stringResource(R.string.paste_image), XnotesIcons.image) {
+                        com.xnotes.platform.ImageCutBoard.importClipboardImage(context)
                         boardPoint = target.content
                         host.dismissContextMenu()
                     }

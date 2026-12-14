@@ -28,22 +28,30 @@ data class ImageCutEntry(
 object ImageCutBoard {
     private const val PREFS = "image_cut_board"
     private const val KEY_ENTRIES = "entries"
+    private const val KEY_LAST_CLIPBOARD_HASH = "last_clipboard_hash"
     private val io = Executors.newSingleThreadExecutor { task -> Thread(task, "xnotes-image-cut-board").apply { isDaemon = true } }
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var loaded = false
     @Volatile private var loadQueued = false
+    @Volatile private var clipboardListenerRegistered = false
+    @Volatile private var clipboardImportQueued = false
     var isLoading by mutableStateOf(false)
         private set
     val entries = mutableStateListOf<ImageCutEntry>()
 
     /** Starts restoration off the UI thread; editor startup should not wait on a long cut history. */
     fun load(context: Context) {
+        val app = context.applicationContext
         synchronized(this) {
+            if (!clipboardListenerRegistered) {
+                clipboardListenerRegistered = true
+                val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                clipboard?.addPrimaryClipChangedListener { importClipboardImage(app) }
+            }
             if (loaded || loadQueued) return
             loadQueued = true
             isLoading = true
         }
-        val app = context.applicationContext
         io.execute {
             val directory = boardDirectory(app).apply { mkdirs() }
             val raw = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ENTRIES, null)
@@ -68,6 +76,9 @@ object ImageCutBoard {
                 loadQueued = false
                 isLoading = false
                 if (raw != null && entries.count { !it.saving } != runCatching { JSONArray(raw).length() }.getOrDefault(-1)) persist(app)
+                // Also capture an image that was already on the system clipboard before this
+                // editor started; clipboard listeners only see changes made after registration.
+                importClipboardImage(app)
             }
         }
     }
@@ -109,6 +120,57 @@ object ImageCutBoard {
                 }
                 sortEntries()
                 persist(app)
+            }
+        }
+    }
+
+    /**
+     * Mirror image clipboard contents into the board. Android clipboard images can be cut/copied
+     * from another app or can be the source the user expects to find in this board; capture the
+     * bytes off the UI thread and persist a private copy before the clipboard changes again.
+     */
+    fun importClipboardImage(context: Context) {
+        val app = context.applicationContext
+        if (!SystemClipboard.hasImage(app)) return
+        synchronized(this) {
+            if (clipboardImportQueued) return
+            clipboardImportQueued = true
+        }
+        val id = UUID.randomUUID().toString()
+        val file = File(boardDirectory(app), "$id.img")
+        val pending = ImageCutEntry(id, file, System.currentTimeMillis(), false, saving = true)
+        // All entry-list mutations are on the main thread, including calls from the clipboard
+        // listener. The pending row also makes an immediate board open show that capture started.
+        main.post { entries.add(0, pending) }
+        io.execute {
+            val bytes = runCatching { SystemClipboard.imageBytes(app) }.getOrNull()
+            val hash = bytes?.let { data ->
+                runCatching {
+                    java.security.MessageDigest.getInstance("SHA-256").digest(data)
+                        .joinToString("") { byte -> "%02x".format(byte) }
+                }.getOrNull()
+            }
+            val previousHash = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_LAST_CLIPBOARD_HASH, null)
+            val duplicate = hash != null && hash == previousHash
+            val saved = !duplicate && bytes != null && hash != null && runCatching {
+                file.parentFile?.mkdirs()
+                FileOutputStream(file).use { it.write(bytes) }
+                file.length() == bytes.size.toLong() && file.length() > 0L
+            }.getOrDefault(false)
+            main.post {
+                val index = entries.indexOfFirst { it.id == id }
+                if (saved && index >= 0) {
+                    entries[index] = pending.copy(saving = false)
+                    app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                        .putString(KEY_LAST_CLIPBOARD_HASH, hash).apply()
+                    sortEntries()
+                    persist(app)
+                } else {
+                    if (index >= 0) entries.removeAt(index)
+                    file.delete()
+                }
+                clipboardImportQueued = false
             }
         }
     }
