@@ -286,6 +286,7 @@
     <string name="cancel">取消</string>
     <string name="close_pane">关闭此窗格</string>
     <string name="paste_image">粘贴图片</string>
+    <string name="paste_from_clipboard">从剪贴板粘贴</string>
     <string name="insert_image_ellipsis">插入图片…</string>
     <string name="take_photo">打开相机</string>
     <string name="stickers">贴纸</string>

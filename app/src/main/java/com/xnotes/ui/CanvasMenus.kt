@@ -627,16 +627,24 @@ fun LongPressMenu(host: LongPressMenuHost, onInsertImageAt: (com.xnotes.core.geo
                 if (locked != null) {
                     MenuItem(stringResource(R.string.unlock), XnotesIcons.unlock) { host.unlockItem(locked); host.dismissContextMenu() }
                 } else {
-                    if (host.hasSavedCutImages) {
+                    if (host.hasClipboardItems) {
                         MenuItem(stringResource(R.string.paste_here), XnotesIcons.paste) {
-                            boardPoint = target.content
+                            host.pasteItemsAt(target.content)
                             host.dismissContextMenu()
                         }
-                    } else if (host.hasClipboardItems) {
-                        MenuItem(stringResource(R.string.paste_here), XnotesIcons.paste) { host.pasteItemsAt(target.content); host.dismissContextMenu() }
+                    }
+                    // Keep the cut-image board separate from Android's system clipboard. In
+                    // particular, "Paste image" must not silently insert only the most recent
+                    // clipboard image when the user is trying to choose from their cut history.
+                    MenuItem(stringResource(R.string.paste_image), XnotesIcons.image) {
+                        boardPoint = target.content
+                        host.dismissContextMenu()
                     }
                     if (host.clipboardHasImage) {
-                        MenuItem(stringResource(R.string.paste_image), XnotesIcons.image) { host.pasteClipboardImageAt(target.content); host.dismissContextMenu() }
+                        MenuItem(stringResource(R.string.paste_from_clipboard), XnotesIcons.image) {
+                            host.pasteClipboardImageAt(target.content)
+                            host.dismissContextMenu()
+                        }
                     }
                     MenuItem(stringResource(R.string.insert_image_ellipsis), XnotesIcons.plus) { onInsertImageAt(target.content); host.dismissContextMenu() }
                 }

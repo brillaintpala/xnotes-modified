@@ -353,6 +353,7 @@
     <string name="tab_cap_closed">Closed “%1$s” to keep %2$d tabs open</string>
     <string name="tab_unload_body">To free memory, Notepad unloads the tabs used least recently. “%1$s” is next, and its changes are not saved to its file.</string>
     <string name="paste_image">Paste image</string>
+    <string name="paste_from_clipboard">Paste from clipboard</string>
     <string name="insert_image_ellipsis">Insert image…</string>
     <string name="stickers">Stickers</string>
     <string name="add_stickers">Add stickers…</string>
