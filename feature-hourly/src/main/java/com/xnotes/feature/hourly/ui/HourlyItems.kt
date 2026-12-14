@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -35,34 +36,35 @@ internal fun HourRowItem(row: HourRow, tags: List<TagEntity>, isNow: Boolean, on
     val selected = tags.filter { it.id in row.tagIds }
     val stripe = selected.firstOrNull()?.let { tagColor(it.colorHex) } ?: Color.Transparent
     Row(
-        Modifier.fillMaxWidth().background(if (isNow) colors.primaryContainer.copy(alpha = .44f) else colors.surface),
+        Modifier.fillMaxWidth().background(if (isNow) colors.primary.copy(alpha = .07f) else colors.surface),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.width(3.dp).heightIn(min = 50.dp).background(stripe))
+        Box(Modifier.width(3.dp).heightIn(min = 46.dp).background(stripe))
         Text("%02d:00".format(row.hour), Modifier.width(54.dp).padding(start = 8.dp), color = if (isNow) colors.primary else colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-        Column(Modifier.weight(1f).padding(top = 5.dp, bottom = 5.dp, end = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(Modifier.weight(1f).padding(vertical = 4.dp, horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (selected.isEmpty()) {
                     Surface(onClick = onOpenPicker, color = colors.surfaceVariant, shape = RoundedCornerShape(8.dp)) {
-                        Text("+ tag", Modifier.padding(horizontal = 9.dp, vertical = 5.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                        Text("+ tag", Modifier.padding(horizontal = 9.dp, vertical = 3.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                     }
                 } else {
                     selected.forEach { tag -> TagPill(tag, onOpenPicker) }
-                    TextButton(onClick = onOpenPicker, contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp), modifier = Modifier.height(28.dp)) { Icon(Icons.Default.Add, "Add tag", Modifier.size(16.dp)) }
+                    TextButton(onClick = onOpenPicker, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(24.dp)) { Icon(Icons.Default.Add, "Add tag", Modifier.size(15.dp)) }
                 }
             }
-            OutlinedTextField(
+            BasicTextField(
                 value = row.note,
                 onValueChange = onNote,
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("What did you do this hour?", color = colors.onSurfaceVariant.copy(alpha = .62f)) },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
                 singleLine = true,
-                textStyle = MaterialTheme.typography.bodySmall,
-                shape = RoundedCornerShape(8.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = colors.primary.copy(alpha = .7f), unfocusedBorderColor = colors.outlineVariant,
-                    focusedContainerColor = colors.surface, unfocusedContainerColor = colors.surface,
-                ),
+                textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.onSurface),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.primary),
+                decorationBox = { innerTextField ->
+                    Box {
+                        if (row.note.isEmpty()) Text("What did you do this hour?", color = colors.onSurfaceVariant.copy(alpha = .62f), style = MaterialTheme.typography.bodySmall)
+                        innerTextField()
+                    }
+                },
             )
         }
     }

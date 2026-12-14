@@ -17,6 +17,8 @@ val defaultHourlyTags = listOf(
     TagEntity("study_chemistry", "Chemistry", "#6ee7b7", parentId = "study", sortOrder = 3),
     TagEntity("study_maths", "Maths", "#14b8a6", parentId = "study", sortOrder = 4),
     TagEntity("sleep", "Sleep", "#6366f1", locked = true, sortOrder = 5),
+    TagEntity("exer", "Exercise", "#f472b6", sortOrder = 6),
+    TagEntity("leisure", "Leisure", "#22d3ee", sortOrder = 7),
 )
 
 data class TagNode(val tag: TagEntity, val subs: List<TagEntity>)
@@ -26,8 +28,11 @@ data class DayCalendarSnapshot(
     val tree: List<TagNode>,
     val tags: List<TagEntity>,
     val day: DayUiModel,
+    val plan: DayUiModel,
     val stripCounts: Map<LocalDate, Int>,
 )
+
+data class HourlyWindow(val actual: List<HourTagCrossRef>, val planned: List<PlanHourTagCrossRef>)
 
 object HourlyTagPolicy {
     fun toggle(tags: List<TagEntity>, selected: Set<String>, tagId: String): Set<String> {
@@ -56,27 +61,38 @@ class HourlyRepository(private val tagDao: TagDao, private val dayDao: DayDao) {
         return combine(
             tagDao.observeAll(),
             dayDao.observeEntries(dateKey),
+            dayDao.observePlanEntries(dateKey),
             dayDao.observeLoggedHourCounts(from, to),
-        ) { tags, records, counts ->
+        ) { tags, actualRecords, plannedRecords, counts ->
             val children = tags.filter { it.parentId != null }.groupBy { it.parentId }
             val tree = tags.filter { it.parentId == null }
                 .map { TagNode(it, children[it.id].orEmpty().sortedBy(TagEntity::sortOrder)) }
-            val byHour = records.groupBy { it.hour }
             val tagById = tags.associateBy(TagEntity::id)
             val tagOrder = tags.mapIndexed { index, tag -> tag.id to index }.toMap()
-            val rows = (0..23).map { hour ->
-                val items = byHour[hour].orEmpty()
-                val tagIds = items.mapNotNull { it.tagId }.toMutableSet()
-                items.mapNotNull { record -> record.tagId?.let { tagById[it]?.parentId } }
-                    .forEach(tagIds::add)
-                HourRow(hour, items.firstOrNull()?.note.orEmpty(), tagIds.sortedBy { tagOrder[it] ?: Int.MAX_VALUE })
+            fun rows(records: List<HourlyEntryRecord>): List<HourRow> {
+                val byHour = records.groupBy { it.hour }
+                return (0..23).map { hour ->
+                    val items = byHour[hour].orEmpty()
+                    val tagIds = items.mapNotNull { it.tagId }.toMutableSet()
+                    items.mapNotNull { record -> record.tagId?.let { tagById[it]?.parentId } }
+                        .forEach(tagIds::add)
+                    HourRow(hour, items.firstOrNull()?.note.orEmpty(), tagIds.sortedBy { tagOrder[it] ?: Int.MAX_VALUE })
+                }
             }
-            DayCalendarSnapshot(tree, tags, DayUiModel(date, rows), counts.associate { LocalDate.parse(it.date) to it.count })
+            DayCalendarSnapshot(
+                tree = tree,
+                tags = tags,
+                day = DayUiModel(date, rows(actualRecords)),
+                plan = DayUiModel(date, rows(plannedRecords)),
+                stripCounts = counts.associate { LocalDate.parse(it.date) to it.count },
+            )
         }
     }
 
-    fun observeTrendEntries(from: LocalDate, to: LocalDate): Flow<List<HourTagCrossRef>> =
-        dayDao.observeTrendTagsBetween(from.toString(), to.toString())
+    fun observeWindow(from: LocalDate, to: LocalDate): Flow<HourlyWindow> = combine(
+        dayDao.observeTrendTagsBetween(from.toString(), to.toString()),
+        dayDao.observePlanTagsBetween(from.toString(), to.toString()),
+    ) { actual, planned -> HourlyWindow(actual, planned) }
 
     fun observeStripCounts(from: LocalDate, to: LocalDate): Flow<Map<LocalDate, Int>> =
         dayDao.observeLoggedHourCounts(from.toString(), to.toString()).map { rows -> rows.associate { LocalDate.parse(it.date) to it.count } }
@@ -85,6 +101,83 @@ class HourlyRepository(private val tagDao: TagDao, private val dayDao: DayDao) {
         require(hour in 0..23)
         dayDao.ensureDay(DayEntity(date.toString()))
         dayDao.upsertHour(HourEntity(date.toString(), hour, note))
+    }
+
+    suspend fun savePlanNote(date: LocalDate, hour: Int, note: String) = mutations.withLock {
+        require(hour in 0..23)
+        dayDao.upsertPlanHour(PlanHourEntity(date.toString(), hour, note))
+    }
+
+    suspend fun togglePlanTag(date: LocalDate, hour: Int, tagId: String) = mutations.withLock {
+        require(hour in 0..23)
+        requireNotNull(tagDao.getById(tagId)) { "Unknown tag: $tagId" }
+        val key = date.toString()
+        dayDao.ensurePlanHour(PlanHourEntity(key, hour))
+        val selected = dayDao.planTagIds(key, hour).toSet()
+        val next = HourlyTagPolicy.toggle(tagDao.getAll(), selected, tagId)
+        (selected - next).forEach { dayDao.removePlanTag(key, hour, it) }
+        (next - selected).forEach { dayDao.addPlanTag(PlanHourTagCrossRef(key, hour, it)) }
+    }
+
+    suspend fun clearPlanHour(date: LocalDate, hour: Int) = mutations.withLock {
+        require(hour in 0..23)
+        dayDao.clearPlanHourTags(date.toString(), hour)
+    }
+
+    suspend fun replacePlan(date: LocalDate, rows: List<HourRow>) = mutations.withLock {
+        val key = date.toString()
+        val hours = rows.filter { it.note.isNotBlank() || it.tagIds.isNotEmpty() }
+            .map { PlanHourEntity(key, it.hour, it.note) }
+        val refs = rows.flatMap { row -> row.tagIds.distinct().map { PlanHourTagCrossRef(key, row.hour, it) } }
+        dayDao.replacePlan(key, hours, refs)
+    }
+
+    suspend fun getPlan(date: LocalDate): List<HourRow> {
+        val allTags = tagDao.getAll()
+        val tags = allTags.associateBy(TagEntity::id)
+        val order = allTags.mapIndexed { index, tag -> tag.id to index }.toMap()
+        val notes = dayDao.getPlanHours(date.toString()).associateBy(PlanHourEntity::hour)
+        val ids = dayDao.getPlanTags(date.toString()).groupBy(PlanHourTagCrossRef::hour)
+        return (0..23).map { hour ->
+            val rowTags = ids[hour].orEmpty().map(PlanHourTagCrossRef::tagId).toMutableSet()
+            ids[hour].orEmpty().mapNotNull { tags[it.tagId]?.parentId }.forEach(rowTags::add)
+            HourRow(hour, notes[hour]?.note.orEmpty(), rowTags.sortedBy { order[it] ?: Int.MAX_VALUE })
+        }
+    }
+
+    suspend fun getActual(date: LocalDate): List<HourRow> {
+        val allTags = tagDao.getAll()
+        val tags = allTags.associateBy(TagEntity::id)
+        val order = allTags.mapIndexed { index, tag -> tag.id to index }.toMap()
+        val records = dayDao.getEntries(date.toString())
+        val byHour = records.groupBy { it.hour }
+        return (0..23).map { hour ->
+            val items = byHour[hour].orEmpty()
+            val ids = items.mapNotNull { it.tagId }.toMutableSet()
+            items.mapNotNull { row -> row.tagId?.let { tags[it]?.parentId } }.forEach(ids::add)
+            HourRow(hour, items.firstOrNull()?.note.orEmpty(), ids.sortedBy { order[it] ?: Int.MAX_VALUE })
+        }
+    }
+
+    suspend fun fillActualFromPlan(date: LocalDate) = mutations.withLock {
+        val key = date.toString()
+        val planned = getPlan(date)
+        val actualRecords = dayDao.getEntries(key)
+        val actualByHour = actualRecords.groupBy { it.hour }
+        val existingTags = actualByHour.mapValues { (_, rows) -> rows.mapNotNull { it.tagId }.toSet() }
+        val notes = actualByHour.mapValues { (_, rows) -> rows.firstOrNull()?.note.orEmpty() }
+        planned.forEach { planRow ->
+            val hour = planRow.hour
+            if (existingTags[hour].orEmpty().isEmpty() && planRow.tagIds.isNotEmpty()) {
+                dayDao.ensureDay(DayEntity(key))
+                dayDao.ensureHour(HourEntity(key, hour, notes[hour].orEmpty()))
+                planRow.tagIds.distinct().forEach { id -> dayDao.addTag(HourTagCrossRef(key, hour, id)) }
+            }
+            if (notes[hour].isNullOrBlank() && planRow.note.isNotBlank()) {
+                dayDao.ensureDay(DayEntity(key))
+                dayDao.upsertHour(HourEntity(key, hour, planRow.note))
+            }
+        }
     }
 
     suspend fun toggleTag(date: LocalDate, hour: Int, tagId: String) = mutations.withLock {

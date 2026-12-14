@@ -3,10 +3,12 @@ package com.xnotes.feature.hourly.domain
 import com.xnotes.feature.hourly.data.HourlyTagPolicy
 import com.xnotes.feature.hourly.data.TagEntity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 import com.xnotes.feature.hourly.data.HourTagCrossRef
+import com.xnotes.feature.hourly.data.PlanHourTagCrossRef
 
 class HourlyPolicyTest {
     private val tags = listOf(
@@ -43,5 +45,26 @@ class HourlyPolicyTest {
         val filtered = TrendsCalculator.compute(entries, tags, 7, setOf("study_physics"), today)
         assertEquals(1, filtered.perDayCounts.last().matchingHours)
         assertTrue(filtered.perDayCounts.last().counts.containsKey("study"))
+    }
+
+    @Test fun planRealityScoreCountsTagSlotsAndUnplannedHours() {
+        val date = LocalDate.of(2026, 12, 13)
+        val key = date.toString()
+        val planned = listOf(
+            PlanHourTagCrossRef(key, 8, "study"),
+            PlanHourTagCrossRef(key, 8, "study_physics"),
+            PlanHourTagCrossRef(key, 9, "eat"),
+        )
+        val actual = listOf(
+            HourTagCrossRef(key, 8, "study"),
+            HourTagCrossRef(key, 8, "study_physics"),
+            HourTagCrossRef(key, 10, "leisure"),
+        )
+        val score = PlanRealityCalculator.compute(date, actual, planned)
+        assertEquals(67, score.score)
+        assertEquals(3, score.plannedSlots)
+        assertEquals(2, score.deliveredSlots)
+        assertEquals(1, score.extraHours)
+        assertNull(PlanRealityCalculator.compute(date, emptyList(), emptyList()).score)
     }
 }

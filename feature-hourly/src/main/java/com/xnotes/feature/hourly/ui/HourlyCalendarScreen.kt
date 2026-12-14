@@ -35,9 +35,13 @@ import androidx.compose.ui.platform.LocalContext
 import com.xnotes.feature.hourly.data.HourlyDatabase
 import com.xnotes.feature.hourly.data.HourlyRepository
 import com.xnotes.feature.hourly.data.HourRow
+import com.xnotes.feature.hourly.data.HourTagCrossRef
+import com.xnotes.feature.hourly.data.PlanHourTagCrossRef
 import com.xnotes.feature.hourly.data.TagEntity
 import com.xnotes.feature.hourly.data.TagNode
+import com.xnotes.feature.hourly.domain.HourlyMode
 import com.xnotes.feature.hourly.domain.HourlyTab
+import com.xnotes.feature.hourly.domain.PlanRealityCalculator
 import com.xnotes.feature.hourly.domain.HourlyUiState
 import com.xnotes.feature.hourly.domain.HourlyViewModel
 import com.xnotes.feature.hourly.domain.TrendsUiModel
@@ -59,39 +63,42 @@ fun HourlyCalendarScreen() {
     val factory = remember(repository) { HourlyViewModel.Factory(repository) }
     val vm: HourlyViewModel = viewModel(factory = factory)
     val state by vm.state.collectAsStateWithLifecycle()
-    DisposableEffect(vm) {
-        onDispose { vm.flushPendingNotes() }
-    }
+    DisposableEffect(vm) { onDispose { vm.flushPendingNotes() } }
     val colors = MaterialTheme.colorScheme
+    val tabs = listOf(HourlyTab.DAY to "Day", HourlyTab.COMPARE to "Plan vs reality", HourlyTab.STATS to "Stats", HourlyTab.CALENDAR to "Calendar")
 
-    Column(Modifier.fillMaxSize().background(colors.background).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize().background(colors.background).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f)) {
-                Text("DAILY TIME LOG", style = MaterialTheme.typography.labelSmall, color = colors.primary, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
-                Text("Hourly Calendar", style = MaterialTheme.typography.headlineSmall, color = colors.onBackground)
+                Text("ZENITH", style = MaterialTheme.typography.labelSmall, color = colors.primary, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                Text("Planner & Reality", style = MaterialTheme.typography.headlineSmall, color = colors.onBackground)
             }
             if (state.activeTab == HourlyTab.DAY) {
                 OutlinedButton(onClick = vm::openManageTags, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp)) {
-                    Icon(Icons.Default.Settings, null, Modifier.size(17.dp)); Spacer(Modifier.width(6.dp)); Text("Manage tags")
+                    Icon(Icons.Default.Settings, null, Modifier.size(17.dp)); Spacer(Modifier.width(6.dp)); Text("Tags")
                 }
             }
-            SingleChoiceSegmentedButtonRow {
-                SegmentedButton(selected = state.activeTab == HourlyTab.DAY, onClick = { vm.setTab(HourlyTab.DAY) }, shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)) { Text("Day") }
-                SegmentedButton(selected = state.activeTab == HourlyTab.TRENDS, onClick = { vm.setTab(HourlyTab.TRENDS) }, shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)) { Text("Trends") }
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            tabs.forEach { (tab, label) ->
+                FilterChip(selected = state.activeTab == tab, onClick = { vm.setTab(tab) }, label = { Text(label, maxLines = 1) })
             }
         }
         when (state.activeTab) {
             HourlyTab.DAY -> HourlyDayView(state, vm)
-            HourlyTab.TRENDS -> HourlyTrendsView(state, vm)
+            HourlyTab.COMPARE -> PlanRealityView(state, vm)
+            HourlyTab.STATS -> HourlyTrendsView(state, vm)
+            HourlyTab.CALENDAR -> MonthCalendarView(state, vm)
         }
         state.notice?.let { Text(it, color = colors.error, style = MaterialTheme.typography.labelSmall) }
     }
 
     state.pickerOpenForHour?.let { hour ->
+        val rows = if (state.pickerForPlan) state.planRows else state.rows
         HourlyTagPicker(
             hour = hour,
             tags = state.visibleTags,
-            selected = state.rows.getOrNull(hour)?.tagIds.orEmpty().toSet(),
+            selected = rows.getOrNull(hour)?.tagIds.orEmpty().toSet(),
             expanded = state.expandedParents,
             onToggle = vm::toggleTag,
             onToggleExpanded = vm::toggleExpanded,
@@ -115,6 +122,18 @@ private fun HourlyDayView(state: HourlyUiState, vm: HourlyViewModel) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp), contentPadding = PaddingValues(bottom = 4.dp)) {
             items(state.strip, key = { it.date.toString() }) { item ->
                 DayChip(item.date, item.logged, item.isSelected, item.isToday, item.futureDisabled) { vm.selectDate(item.date) }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SingleChoiceSegmentedButtonRow {
+                SegmentedButton(selected = state.mode == HourlyMode.PLAN, onClick = { vm.setMode(HourlyMode.PLAN) }, shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)) { Text("Plan") }
+                SegmentedButton(selected = state.mode == HourlyMode.REALITY, onClick = { vm.setMode(HourlyMode.REALITY) }, shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)) { Text("Reality") }
+            }
+            if (state.mode == HourlyMode.PLAN) {
+                TextButton(onClick = vm::useTypicalDay) { Text("Typical day") }
+                TextButton(onClick = vm::copyYesterdayPlan) { Text("Copy yesterday") }
+            } else {
+                TextButton(onClick = vm::fillRealityFromPlan) { Text("Log plan as done") }
             }
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -151,10 +170,10 @@ private fun DayChip(date: LocalDate, logged: Int, selected: Boolean, today: Bool
 
 @Composable
 private fun HourRows(state: HourlyUiState, vm: HourlyViewModel, modifier: Modifier = Modifier) {
-    val colors = MaterialTheme.colorScheme
+    val rows = if (state.mode == HourlyMode.PLAN) state.planRows else state.rows
     LazyColumn(modifier, verticalArrangement = Arrangement.spacedBy(1.dp), contentPadding = PaddingValues(bottom = 8.dp)) {
-        items(state.rows, key = { it.hour }) { row ->
-            HourRowItem(row, state.allTags, isNow = state.isToday && row.hour == java.time.LocalTime.now().hour,
+        items(rows, key = { it.hour }) { row ->
+            HourRowItem(row, state.allTags, isNow = state.mode == HourlyMode.REALITY && state.isToday && row.hour == java.time.LocalTime.now().hour,
                 onOpenPicker = { vm.openPicker(row.hour) }, onNote = { vm.saveNote(row.hour, it) })
         }
     }
@@ -163,16 +182,19 @@ private fun HourRows(state: HourlyUiState, vm: HourlyViewModel, modifier: Modifi
 @Composable
 private fun DaySummaryCard(state: HourlyUiState, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
-    CalendarCard(modifier, title = "Day summary") {
-        SummaryMetric("Hours logged", "${state.summary.logged} / 24")
-        SummaryMetric("Study total", "${state.summary.studyHours}h", tagColor(state.allTags.firstOrNull { it.id == "study" }?.colorHex))
-        SummaryMetric("Sleep total", "${state.summary.sleepHours}h", tagColor(state.allTags.firstOrNull { it.id == "sleep" }?.colorHex))
+    val rows = if (state.mode == HourlyMode.PLAN) state.planRows else state.rows
+    val perTag = rows.flatMap(HourRow::tagIds).groupingBy { it }.eachCount()
+    val logged = rows.count { it.tagIds.isNotEmpty() }
+    CalendarCard(modifier, title = if (state.mode == HourlyMode.PLAN) "Planned hours" else "Actual vs plan") {
+        SummaryMetric("Hours logged", "$logged / 24")
+        SummaryMetric("Study total", "${perTag["study"] ?: 0}h", tagColor(state.allTags.firstOrNull { it.id == "study" }?.colorHex))
+        SummaryMetric("Sleep total", "${perTag["sleep"] ?: 0}h", tagColor(state.allTags.firstOrNull { it.id == "sleep" }?.colorHex))
         HorizontalDivider(color = colors.outlineVariant)
-        val max = maxOf(1, state.summary.perTag.values.maxOrNull() ?: 0)
-        val ordered = state.allTags.filter { (state.summary.perTag[it.id] ?: 0) > 0 }
+        val max = maxOf(1, perTag.values.maxOrNull() ?: 0)
+        val ordered = state.allTags.filter { (perTag[it.id] ?: 0) > 0 }
         if (ordered.isEmpty()) Text("No tags yet — tap + tag on an hour to get started.", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         ordered.forEach { tag ->
-            val amount = state.summary.perTag[tag.id] ?: 0
+            val amount = perTag[tag.id] ?: 0
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(tag.name, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 Text("${amount}h", style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
@@ -204,6 +226,7 @@ private fun HourlyTrendsView(state: HourlyUiState, vm: HourlyViewModel) {
             Spacer(Modifier.weight(1f))
             Text("Tap tags to filter", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
         }
+        PlannerStatsSummary(state)
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             val base = flat.filter { it.parentId == null }
             base.forEach { parent ->
@@ -230,6 +253,185 @@ private fun HourlyTrendsView(state: HourlyUiState, vm: HourlyViewModel) {
         CalendarCard(title = "Tag trend · hours per day") { TagDayHeatmap(state, trends) }
         CalendarCard(title = "Hour × day · stripes = multiple tags") { HourDayHeatmap(state, trends) }
         CalendarCard(title = "Tag totals · overlapping tags count separately") { TagTotals(state, trends) }
+    }
+}
+
+@Composable
+private fun PlanRealityView(state: HourlyUiState, vm: HourlyViewModel) {
+    val colors = MaterialTheme.colorScheme
+    val window = state.window
+    val score = PlanRealityCalculator.compute(state.selectedDate, window?.actual.orEmpty(), window?.planned.orEmpty())
+    val actualByHour = window?.actual.orEmpty().filter { it.dayDate == state.selectedDate.toString() }.groupBy { it.hour }
+    val plannedByHour = window?.planned.orEmpty().filter { it.dayDate == state.selectedDate.toString() }.groupBy { it.hour }
+    val plannedRows = state.planRows.associateBy(HourRow::hour)
+    val actualRows = state.rows.associateBy(HourRow::hour)
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilledTonalIconButton(onClick = vm::prevDay) { Icon(Icons.Default.ArrowBack, "Previous day") }
+            FilledTonalIconButton(onClick = vm::nextDay) { Icon(Icons.Default.ArrowForward, "Next day") }
+            Text(state.selectedDate.format(DateTimeFormatter.ofPattern("EEE, d MMM yyyy", Locale.getDefault())), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            TextButton(onClick = vm::goToday) { Text("Today") }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            KpiCard("Score", score.score?.let { "$it%" } ?: "—", Modifier.weight(1f), score.score?.let(::scoreColor))
+            KpiCard("Delivered", "${score.deliveredSlots}", Modifier.weight(1f))
+            KpiCard("Missed", "${score.plannedSlots - score.deliveredSlots}", Modifier.weight(1f))
+            KpiCard("Unplanned", "${score.extraHours} h", Modifier.weight(1f))
+        }
+        CalendarCard(title = "Hour by hour · Plan / Reality") {
+            (0..23).forEach { hour ->
+                val p = plannedByHour[hour].orEmpty().map(PlanHourTagCrossRef::tagId).toSet()
+                val a = actualByHour[hour].orEmpty().map(HourTagCrossRef::tagId).toSet()
+                val match = p.isNotEmpty() && p.all(a::contains)
+                val status = when {
+                    hour > java.time.LocalTime.now().hour && state.selectedDate == LocalDate.now() -> "Future"
+                    p.isEmpty() && a.isNotEmpty() -> "Extra"
+                    p.isEmpty() -> "—"
+                    match -> "On plan"
+                    p.any(a::contains) -> "Partial"
+                    else -> "Missed"
+                }
+                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text("%02d".format(hour), Modifier.width(28.dp), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("PLAN", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                        CompareTagRow(state.allTags, plannedRows[hour]?.tagIds.orEmpty())
+                        Text("${plannedRows[hour]?.note.orEmpty().ifBlank { "No plan" }}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("REALITY", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                        CompareTagRow(state.allTags, actualRows[hour]?.tagIds.orEmpty())
+                        Text("${actualRows[hour]?.note.orEmpty().ifBlank { "Not logged" }}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
+                    Text(status, style = MaterialTheme.typography.labelSmall, color = if (match) colors.primary else colors.onSurfaceVariant, modifier = Modifier.widthIn(max = 54.dp))
+                }
+                if (hour != 23) HorizontalDivider(color = colors.outlineVariant.copy(alpha = .5f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompareTagRow(tags: List<TagEntity>, ids: List<String>) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        val byId = tags.associateBy(TagEntity::id)
+        ids.forEach { id -> byId[id]?.let { tag ->
+            val color = tagColor(tag.colorHex)
+            Surface(color = color.copy(alpha = .15f), shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, color.copy(alpha = .35f))) {
+                Text(tag.name, Modifier.padding(horizontal = 7.dp, vertical = 3.dp), color = color, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+        } }
+        if (ids.isEmpty()) Text("—", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+private fun scoreColor(score: Int): Color = when {
+    score >= 85 -> Color(0xFF34D399)
+    score >= 65 -> Color(0xFFA3E635)
+    score >= 40 -> Color(0xFFFBBF24)
+    else -> Color(0xFFF87171)
+}
+
+@Composable
+private fun PlannerStatsSummary(state: HourlyUiState) {
+    val window = state.window ?: return
+    val actualByHour = window.actual.groupBy { it.dayDate to it.hour }
+    val plannedByHour = window.planned.groupBy { it.dayDate to it.hour }
+    val plannedSlots = window.planned.size
+    val delivered = window.planned.count { planned ->
+        actualByHour[planned.dayDate to planned.hour].orEmpty().any { it.tagId == planned.tagId }
+    }
+    val studyHours = actualByHour.filterValues { rows -> rows.any { it.tagId == "study" } }.size
+    val bestDay = actualByHour.filterValues { rows -> rows.any { it.tagId == "study" } }
+        .keys.groupingBy { it.first }.eachCount().maxOfOrNull { it.value } ?: 0
+    CalendarCard(title = "Study overview · last ${state.range} days") {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            KpiCard("Study", "$studyHours h", Modifier.weight(1f), MaterialTheme.colorScheme.primary)
+            KpiCard("Plan kept", if (plannedSlots == 0) "—" else "${delivered * 100 / plannedSlots}%", Modifier.weight(1f))
+            KpiCard("Best day", "$bestDay h", Modifier.weight(1f))
+        }
+        val subjects = listOf("study_physics" to "Physics", "study_chemistry" to "Chemistry", "study_maths" to "Maths")
+        subjects.forEach { (id, label) ->
+            val actual = window.actual.filter { it.tagId == id }.map { it.dayDate to it.hour }.distinct().size
+            val planned = window.planned.filter { it.tagId == id }.map { it.dayDate to it.hour }.distinct().size
+            val max = maxOf(1, actual, planned)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(label, Modifier.width(82.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Box(Modifier.weight(1f).height(7.dp).clip(RoundedCornerShape(5.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                    Box(Modifier.fillMaxWidth((actual.toFloat() / max).coerceIn(0f, 1f)).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
+                }
+                Text("${actual} / ${planned} h", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Text("Actual / planned hours · tagged study days are counted once", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun MonthCalendarView(state: HourlyUiState, vm: HourlyViewModel) {
+    val colors = MaterialTheme.colorScheme
+    val window = state.window
+    val month = state.calendarMonth.withDayOfMonth(1)
+    val days = month.lengthOfMonth()
+    val offset = month.dayOfWeek.value % 7
+    val scores = (1..days).map { date ->
+        val day = month.withDayOfMonth(date)
+        day to PlanRealityCalculator.compute(day, window?.actual.orEmpty(), window?.planned.orEmpty())
+    }
+    val scored = scores.mapNotNull { (_, value) -> value.score }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalIconButton(onClick = vm::prevMonth) { Icon(Icons.Default.ArrowBack, "Previous month") }
+            FilledTonalIconButton(onClick = vm::nextMonth) { Icon(Icons.Default.ArrowForward, "Next month") }
+            Text(month.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            TextButton(onClick = vm::goToday) { Text("Today") }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat").forEach { day ->
+                Text(day, Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+            }
+        }
+        val cells = buildList<LocalDate?> {
+            repeat(offset) { add(null) }
+            (1..days).forEach { add(month.withDayOfMonth(it)) }
+            while (size % 7 != 0) add(null)
+        }
+        cells.chunked(7).forEach { week ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                week.forEach { date ->
+                    if (date == null) Spacer(Modifier.weight(1f).height(76.dp))
+                    else {
+                        val score = scores.first { it.first == date }.second
+                        val selected = date == state.selectedDate
+                        Surface(
+                            onClick = { vm.selectDate(date, openDay = true) },
+                            modifier = Modifier.weight(1f).height(76.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) colors.primaryContainer else colors.surface,
+                            border = BorderStroke(1.dp, if (selected) colors.primary else colors.outlineVariant),
+                        ) {
+                            Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(date.dayOfMonth.toString(), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                score.score?.let { value ->
+                                    Text("$value%", Modifier.clip(RoundedCornerShape(7.dp)).background(scoreColor(value)).padding(horizontal = 6.dp, vertical = 1.dp), color = Color(0xFF04121A), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                } ?: if (score.plannedSlots > 0) Text("${score.plannedSlots} slots", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant) else Spacer(Modifier.height(12.dp))
+                                Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(3.dp)).background(colors.surfaceVariant)) {
+                                    val total = score.plannedSlots.coerceAtLeast(1)
+                                    Box(Modifier.fillMaxWidth((score.deliveredSlots.toFloat() / total).coerceIn(0f, 1f)).fillMaxHeight().background(colors.primary))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        CalendarCard(title = "This month") {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                KpiCard("Average score", if (scored.isEmpty()) "—" else "${scored.average().toInt()}%", Modifier.weight(1f))
+                KpiCard("Days scored", "${scored.size}", Modifier.weight(1f))
+                KpiCard("Best day", scores.filter { it.second.score != null }.maxByOrNull { it.second.score!! }?.let { "${it.first.dayOfMonth} · ${it.second.score}%" } ?: "—", Modifier.weight(1f))
+            }
+        }
     }
 }
 
