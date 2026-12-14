@@ -752,7 +752,7 @@ fun FlowEditMenu(editor: Editor) {
     var pasteOpen by remember { mutableStateOf(false) }
 
     val barHeightPx = with(density) { 48.dp.toPx() }
-    val barWidthPx = with(density) { (4 * 46 + 8).dp.toPx() }
+    val barWidthPx = with(density) { (5 * 46 + 8).dp.toPx() }
     val gap = with(density) { 10.dp.toPx() }
     // When pushed below the selection, also clear the teardrop handles hanging there.
     val handleClearance = with(density) { (2 * com.xnotes.canvas.TextHandles.RADIUS_DP).dp.toPx() }
@@ -777,6 +777,9 @@ fun FlowEditMenu(editor: Editor) {
             }
             ActionIcon(XnotesIcons.copy, stringResource(R.string.copy), enabled = hasSelection, shortcut = Keys.COPY) {
                 editor.flowCopy(); editor.dismissFlowContextMenu()
+            }
+            ActionIcon(XnotesIcons.aiSparkle, "Ask AI", enabled = hasSelection) {
+                editor.flowAskAi(); editor.dismissFlowContextMenu()
             }
             Box {
                 ActionIcon(XnotesIcons.paste, stringResource(R.string.paste), enabled = hasClip) { pasteOpen = true }
@@ -819,7 +822,7 @@ fun PdfSelectionMenu(editor: Editor) {
     val marks = if (editor.readOnly) emptyList() else PDF_MARKS
 
     val barHeightPx = with(density) { 48.dp.toPx() }
-    val barWidthPx = with(density) { ((1 + marks.size + if (actions.isEmpty()) 0 else 1) * 46 + 8).dp.toPx() }
+    val barWidthPx = with(density) { ((2 + marks.size + if (actions.isEmpty()) 0 else 1) * 46 + 8).dp.toPx() }
     val gap = with(density) { 10.dp.toPx() }
     val margin = with(density) { 8.dp.toPx() }
     // When pushed below the selection, also clear the teardrop handles hanging there.
@@ -841,6 +844,7 @@ fun PdfSelectionMenu(editor: Editor) {
                 .padding(horizontal = BAR_END),
         ) {
             ActionIcon(XnotesIcons.copy, stringResource(R.string.copy), shortcut = Keys.COPY) { editor.copyPdfText() }
+            ActionIcon(XnotesIcons.aiSparkle, "Ask AI") { editor.askAiPdfText() }
             for ((type, icon, label) in marks) {
                 ActionIcon(icon, stringResource(label)) { editor.markPdfSelection(type) }
             }
@@ -878,7 +882,7 @@ fun MarkupMenu(editor: Editor) {
     var colorsOpen by remember { mutableStateOf(false) }
     var kindsOpen by remember { mutableStateOf(false) }
     val reading = editor.readOnly
-    val icons = (if (reading) 1 else 5) + if (menu.openLink != null) 1 else 0
+    val icons = (if (reading) 2 else 6) + if (menu.openLink != null) 1 else 0
     val barHeightPx = with(density) { 48.dp.toPx() }
     val barWidthPx = with(density) { (icons * 46 + 8).dp.toPx() }
     val gap = with(density) { 10.dp.toPx() }
@@ -935,6 +939,7 @@ fun MarkupMenu(editor: Editor) {
             }
             if (!reading) ActionIcon(XnotesIcons.note, stringResource(R.string.markup_note)) { editor.editMarkupNote() }
             ActionIcon(XnotesIcons.copy, stringResource(R.string.copy)) { editor.copyMarkupText() }
+            ActionIcon(XnotesIcons.aiSparkle, "Ask AI") { editor.askAiMarkupText() }
             if (!reading) ActionIcon(XnotesIcons.trash, stringResource(R.string.delete)) { editor.deleteMarkup() }
             if (menu.openLink != null) ActionIcon(XnotesIcons.link, stringResource(R.string.open_link)) { editor.openMarkupLink() }
         }

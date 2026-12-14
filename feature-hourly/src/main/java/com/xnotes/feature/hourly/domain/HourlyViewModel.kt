@@ -9,9 +9,11 @@ import com.xnotes.feature.hourly.data.HourlyWindow
 import com.xnotes.feature.hourly.data.TagEntity
 import com.xnotes.feature.hourly.data.TagNode
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -106,7 +108,8 @@ class HourlyViewModel(private val repository: HourlyRepository) : ViewModel() {
             window = selectedWindow,
             trends = rangeModel,
         )
-    }.combine(mode) { ui, selectedMode -> ui.copy(mode = selectedMode) }
+    }.flowOn(Dispatchers.Default)
+        .combine(mode) { ui, selectedMode -> ui.copy(mode = selectedMode) }
         .combine(picker) { ui, value -> ui.copy(pickerOpenForHour = value?.first, pickerForPlan = value?.second ?: false) }
         .combine(noteDrafts) { ui, drafts ->
             ui.copy(

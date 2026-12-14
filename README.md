@@ -50,6 +50,7 @@
 - **Real PDF export**: sharp vector output with selectable text, links and bookmarks.
 - **Markdown**: write in markdown and it formats as you type.
 - **Typed notes**: tables, LaTeX equations and code highlighting, right on the page.
+- **Optional AI assistant**: NVIDIA chat with selected text, PDF passages, cropped questions or images; model choices, saved chats, voice input, image generation and rich math responses.
 - **Audio recording**: record a lecture as you write, and your ink replays in sync with it.
 - **20+ page templates**: Cornell, planners, music staves, isometric and more.
 - **Endless themes**: any accent colour, eight styles for each, dual tone and Material You.
@@ -59,7 +60,7 @@
 - **Your notes, your folders**: notes are saved as files in a folder you choose, not locked away in an app's database, so you stay in full control of them.
 - **Works with stylus pens**: S Pen and many others.
 - **Always editable**: nothing gets flattened, so every stroke can be moved, restyled or erased later.
-- **Private**: open source, no account, no ads, no tracking, no internet access.
+- **Private by default**: open source, no account, no ads or tracking. Notes stay in your chosen folder; optional AI, downloads, and sync send data only when you explicitly use those services. See [PRIVACY.md](PRIVACY.md).
 
 ## Stylus pens
 

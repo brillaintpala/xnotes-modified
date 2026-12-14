@@ -374,11 +374,16 @@ private fun MonthCalendarView(state: HourlyUiState, vm: HourlyViewModel) {
     val month = state.calendarMonth.withDayOfMonth(1)
     val days = month.lengthOfMonth()
     val offset = month.dayOfWeek.value % 7
-    val scores = (1..days).map { date ->
-        val day = month.withDayOfMonth(date)
-        day to PlanRealityCalculator.compute(day, window?.actual.orEmpty(), window?.planned.orEmpty())
+    val scores = remember(month, window) {
+        (1..days).associate { date ->
+            val day = month.withDayOfMonth(date)
+            day to PlanRealityCalculator.compute(day, window?.actual.orEmpty(), window?.planned.orEmpty())
+        }
     }
-    val scored = scores.mapNotNull { (_, value) -> value.score }
+    val scored = remember(scores) { scores.values.mapNotNull { it.score } }
+    val bestDay = remember(scores) {
+        scores.entries.filter { it.value.score != null }.maxByOrNull { it.value.score!! }
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilledTonalIconButton(onClick = vm::prevMonth) { Icon(Icons.Default.ArrowBack, "Previous month") }
@@ -401,7 +406,7 @@ private fun MonthCalendarView(state: HourlyUiState, vm: HourlyViewModel) {
                 week.forEach { date ->
                     if (date == null) Spacer(Modifier.weight(1f).height(76.dp))
                     else {
-                        val score = scores.first { it.first == date }.second
+                        val score = scores.getValue(date)
                         val selected = date == state.selectedDate
                         Surface(
                             onClick = { vm.selectDate(date, openDay = true) },
@@ -429,7 +434,7 @@ private fun MonthCalendarView(state: HourlyUiState, vm: HourlyViewModel) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 KpiCard("Average score", if (scored.isEmpty()) "—" else "${scored.average().toInt()}%", Modifier.weight(1f))
                 KpiCard("Days scored", "${scored.size}", Modifier.weight(1f))
-                KpiCard("Best day", scores.filter { it.second.score != null }.maxByOrNull { it.second.score!! }?.let { "${it.first.dayOfMonth} · ${it.second.score}%" } ?: "—", Modifier.weight(1f))
+                KpiCard("Best day", bestDay?.let { "${it.key.dayOfMonth} · ${it.value.score}%" } ?: "—", Modifier.weight(1f))
             }
         }
     }

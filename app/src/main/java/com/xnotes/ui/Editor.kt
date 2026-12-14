@@ -340,6 +340,9 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
     var hasPdf by mutableStateOf(false)
         private set
 
+    /** Set by the host screen while its AI assistant is available. */
+    var onAskAiText: ((String) -> Unit)? = null
+
     /** The markup tool was asked for while the note had no PDF; it comes back with the next note that has one. */
     private var markupResting = false
 
@@ -1472,6 +1475,14 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         cm.setPrimaryClip(android.content.ClipData.newPlainText(appContext.getString(R.string.copy), menu.markup.text))
     }
 
+    /** Sends only the marked PDF text to the assistant after the user explicitly taps Ask AI. */
+    fun askAiMarkupText() {
+        val menu = markupMenu ?: return
+        val text = menu.markup.text.trim()
+        markupMenu = null
+        if (text.isNotEmpty()) onAskAiText?.invoke(text)
+    }
+
     fun openMarkupLink() {
         val open = markupMenu?.openLink ?: return
         markupMenu = null
@@ -1571,6 +1582,15 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
             val cm = appContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                 as? android.content.ClipboardManager ?: return@withPdfSelectionText
             runCatching { cm.setPrimaryClip(android.content.ClipData.newPlainText("xnotes text", text)) }
+        }
+        pdfText.clear()
+    }
+
+    /** Reads the selected PDF text using the same background path as Copy, then opens the assistant. */
+    fun askAiPdfText() {
+        withPdfSelectionText { text ->
+            val clean = text.trim()
+            if (clean.isNotEmpty()) onAskAiText?.invoke(clean)
         }
         pdfText.clear()
     }
@@ -10398,6 +10418,14 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
     fun flowCut() = flowCopySelection(cut = true)
 
     fun flowCopy() = flowCopySelection(cut = false)
+
+    /** Sends the selected flow-text fragment only after an explicit Ask AI action. */
+    fun flowAskAi() {
+        val selection = flowText.selection.normalized()
+        if (selection.collapsed) return
+        val text = CellIndex(liveFlow.paragraphs).textOf(liveFlow.paragraphs, selection).trim()
+        if (text.isNotEmpty()) onAskAiText?.invoke(text)
+    }
 
     fun flowDeleteSelection() {
         val sel = flowText.selection.normalized()
