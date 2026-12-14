@@ -159,6 +159,7 @@ class EditorActivity : ComponentActivity() {
     private var editor: Editor? = null
     // A PDF or markdown file handed to us by another app ("Open with" / Share); consumed once the editor is ready.
     private var pendingImport by mutableStateOf<Uri?>(null)
+    private var zenithRevisionRequest by mutableStateOf(0)
     // Whether the editor has composed; the first frame, and with it the system splash, waits for it.
     private var launched = false
 
@@ -173,6 +174,7 @@ class EditorActivity : ComponentActivity() {
         // The intent that started the task comes back whenever Android rebuilds it, from a saved state
         // or from Recents after the process died or the app was updated; it was handled the first time.
         val rebuilt = savedInstanceState != null || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (savedInstanceState == null && intent.getBooleanExtra("openZenithRevision", false)) zenithRevisionRequest++
         if (!rebuilt) pendingImport = importUri(intent)
         // An editor that a destroyed activity left behind may still be saving. This activity's is
         // built once that is done; on a cold start nothing is pending and the content is set at once.
@@ -215,13 +217,16 @@ class EditorActivity : ComponentActivity() {
                 CompositionLocalProvider(com.xnotes.ui.LocalToolbarLook provides ed.toolbarLook, com.xnotes.ui.glass.LocalGlassLook provides ed.glassLook) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         if (ready) {
-                            EditorScreen(
-                                ed,
-                                fullscreen = ed.fullscreen,
-                                onToggleFullscreen = ed::toggleFullscreen,
-                                importUri = pendingImport,
-                                onImportConsumed = { pendingImport = null },
-                            )
+                            CompositionLocalProvider(com.xnotes.ui.LocalZenithRevisionRequest provides zenithRevisionRequest) {
+                                EditorScreen(
+                                    ed,
+                                    fullscreen = ed.fullscreen,
+                                    onToggleFullscreen = ed::toggleFullscreen,
+                                    importUri = pendingImport,
+                                    onImportConsumed = { pendingImport = null },
+                                    openZenithRevisionRequest = zenithRevisionRequest,
+                                )
+                            }
                             SideEffect { launched = true }
                         }
                         if (glitch) {
@@ -282,6 +287,7 @@ class EditorActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.getBooleanExtra("openZenithRevision", false)) zenithRevisionRequest++
         importUri(intent)?.let { pendingImport = it }
     }
 
@@ -378,6 +384,7 @@ private fun EditorScreen(
     onToggleFullscreen: () -> Unit,
     importUri: Uri? = null,
     onImportConsumed: () -> Unit = {},
+    openZenithRevisionRequest: Int = 0,
 ) {
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
@@ -396,7 +403,10 @@ private fun EditorScreen(
     }
     // Backstage is the root of the stack; the editor is pushed on top only when a note is open
     // (editor.noteOpen). Every launch starts on backstage.
-    var backstageView by remember { mutableStateOf(com.xnotes.ui.BackstageView.HOME) }
+    var backstageView by remember { mutableStateOf(if (openZenithRevisionRequest > 0) com.xnotes.ui.BackstageView.ZENITH else com.xnotes.ui.BackstageView.HOURLY_CALENDAR) }
+    LaunchedEffect(openZenithRevisionRequest) {
+        if (openZenithRevisionRequest > 0) backstageView = com.xnotes.ui.BackstageView.ZENITH
+    }
     var showShareChooser by remember { mutableStateOf(false) }
     var guardAction by remember { mutableStateOf<GuardRequest?>(null) }
     var pendingAfterSave by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -741,32 +751,33 @@ private fun EditorScreen(
         }
     }
 
-    // A photo the camera app is taking, into a cache file handed to it, for the pane that asked.
-    var pendingPhoto by remember { mutableStateOf<Pair<Editor, java.io.File>?>(null) }
-    val takePhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
-        val (pane, file) = pendingPhoto ?: return@rememberLauncherForActivityResult
-        pendingPhoto = null
+    // A photo captured by the app's own Camera2 screen, returned as a temporary cache file.
+    var pendingPhotoPane by remember { mutableStateOf<Editor?>(null) }
+    val takePhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val pane = pendingPhotoPane
+        pendingPhotoPane = null
+        val path = result.data?.getStringExtra(CameraCaptureActivity.EXTRA_PHOTO_PATH)
+        if (result.resultCode != android.app.Activity.RESULT_OK || pane == null || path.isNullOrBlank()) return@rememberLauncherForActivityResult
+        val photo = java.io.File(path)
         scope.launch {
             val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                (if (taken) runCatching { file.readBytes() }.getOrNull() else null).also { file.delete() }
+                runCatching { photo.readBytes() }.getOrNull().also { photo.delete() }
             }
-            if (bytes == null || bytes.isEmpty()) return@launch
+            if (bytes == null || bytes.isEmpty()) {
+                pane.message = context.getString(R.string.err_camera_capture)
+                return@launch
+            }
             if (pane.canvasOpen) pane.infinite.insertImage(bytes) else pane.insertImageAt(bytes, null)
         }
     }
 
     fun takePhoto(pane: Editor) {
-        val file = runCatching {
-            val dir = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
-            java.io.File(dir, "photo-${System.currentTimeMillis()}.jpg")
-        }.getOrNull() ?: return
-        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        pendingPhoto = pane to file
+        pendingPhotoPane = pane
         try {
-            takePhotoLauncher.launch(uri)
+            takePhotoLauncher.launch(Intent(context, CameraCaptureActivity::class.java))
         } catch (_: android.content.ActivityNotFoundException) {
-            pendingPhoto = null
-            pane.message = context.getString(R.string.err_no_camera)
+            pendingPhotoPane = null
+            pane.message = context.getString(R.string.err_camera_unavailable)
         }
     }
 
