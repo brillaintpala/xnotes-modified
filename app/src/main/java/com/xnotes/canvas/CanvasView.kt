@@ -205,20 +205,28 @@ class CanvasView @JvmOverloads constructor(
         }
 
     /**
-     * Capture and drive a drag that starts on the scrollbar's band (right edge, or the bottom
-     * edge in paginated mode). Deltas accumulate into a locally tracked fraction (seeded from
-     * the current position) and map back onto the scroll — or snap per row in paginated mode —
-     * exactly like the side panel's scrollbar; once a drag is live every event is consumed
-     * until the finger lifts so no ink is drawn under the bar.
+     * Capture and drive a drag that starts on the scrollbar's thumb (right edge, or the bottom
+     * edge in paginated mode); the rest of the edge goes to the page. Deltas accumulate into a
+     * locally tracked fraction (seeded from the current position) and map back onto the scroll —
+     * or snap per row in paginated mode — exactly like the side panel's scrollbar; once a drag is
+     * live every event is consumed until the finger lifts so no ink is drawn under the bar.
      */
     private fun trackScrollbar(e: MotionEvent): Boolean {
         val st = state ?: return false
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (!scrollbarActive(st)) return false
-                val band = SCROLLBAR_TOUCH_DP * resources.displayMetrics.density
-                val onBand = if (st.verticalScroll) e.x >= st.viewportW - st.insetRight - band else e.y >= st.viewportH - st.insetBottom - band
-                if (!onBand) return false
+                val d = resources.displayMetrics.density
+                val thumb = scrollbarThumb(st)
+                val frac = scrollbarFraction(st).toFloat()
+                val grabbed = if (st.verticalScroll) {
+                    val start = ScrollbarMath.thumbStart(st.insetTop.toFloat(), st.clearH.toFloat(), thumb, frac)
+                    ScrollbarMath.onThumb(e.y, (st.viewportW - st.insetRight).toFloat() - e.x, start, thumb, SCROLLBAR_TOUCH_DP * d, SCROLLBAR_SLOP_DP * d)
+                } else {
+                    val start = ScrollbarMath.thumbStart(st.insetLeft.toFloat(), st.clearW.toFloat(), thumb, frac)
+                    ScrollbarMath.onThumb(e.x, (st.viewportH - st.insetBottom).toFloat() - e.y, start, thumb, SCROLLBAR_TOUCH_DP * d, SCROLLBAR_SLOP_DP * d)
+                }
+                if (!grabbed) return false
                 scrollbarDragging = true
                 scrollbarLastY = if (st.verticalScroll) e.y else e.x
                 scrollbarFrac = scrollbarFraction(st)
@@ -272,10 +280,10 @@ class CanvasView @JvmOverloads constructor(
         val right = (st.viewportW - st.insetRight).toFloat()
         val bottom = (st.viewportH - st.insetBottom).toFloat()
         if (st.verticalScroll) {
-            val top = st.insetTop.toFloat() + (st.clearH.toFloat() - thumb) * frac
+            val top = ScrollbarMath.thumbStart(st.insetTop.toFloat(), st.clearH.toFloat(), thumb, frac)
             canvas.drawRect(right - barW, top, right, top + thumb, scrollbarPaint)
         } else {
-            val left = st.insetLeft.toFloat() + (st.clearW.toFloat() - thumb) * frac
+            val left = ScrollbarMath.thumbStart(st.insetLeft.toFloat(), st.clearW.toFloat(), thumb, frac)
             canvas.drawRect(left, bottom - barW, left + thumb, bottom, scrollbarPaint)
         }
     }
@@ -888,6 +896,9 @@ class CanvasView @JvmOverloads constructor(
 
         /** Touch band width (dp) that grabs the scrollbar — wider than the drawn bar for fingers. */
         private const val SCROLLBAR_TOUCH_DP = 16f
+
+        /** How far past either end of the thumb (dp) a touch still grabs it. */
+        private const val SCROLLBAR_SLOP_DP = 8f
 
         /** Minimum thumb length (dp), matching the side panel's. */
         private const val SCROLLBAR_MIN_THUMB_DP = 28f
