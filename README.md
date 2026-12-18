@@ -43,7 +43,7 @@
 1. On the Home screen, tap **`Notepad`** in the **top-right corner** (or sidebar header) **3 times consecutively**.
 2. The **PDF Importer** opens with three tabs:
    - **GitHub**: Enter any public or private repository (`owner/repo` or full URL) + optional **PAN / Personal Access Token**, or tap the one-click **`IIT-JEE-Materials`** preset. Browse folders just like on GitHub, use **Quick search**, check specific PDFs or entire folders, and download them in parallel.
-   - **Pull from Web**: Built-in restricted browser locked to **`https://annas-archive.gl/`** (blocks distracting external sites while allowing all download domains/CDNs to download automatically).
+   - **Pull from Web**: Built-in restricted browser locked to **`https://annas-archive.is/`** (blocks distracting external sites while allowing all download domains/CDNs to download automatically).
    - **Downloads**: Track parallel background downloads, **rename** files after download, delete, or **Import to Notepad** individually or all at once.
 
 ### 2. Background Parallel Downloads + Top-Right Progress Pill
