@@ -99,18 +99,28 @@ object BackgroundDownloadManager {
                         .getOrDefault(DownloadStatus.FAILED)
                     val interrupted = status == DownloadStatus.QUEUED || status == DownloadStatus.DOWNLOADING
                     val path = obj.optString("file").takeIf { it.isNotBlank() && it != "null" }
+                    val localFile = path?.let(::File)?.takeIf { it.isFile && it.exists() }
                     val uri = obj.optString("savedUri").takeIf { it.isNotBlank() && it != "null" }
+                    val recoveredFinishedFile = interrupted && (localFile != null || uri != null)
                     add(
                         DownloadItem(
                             id = obj.optString("id"),
                             fileName = obj.optString("fileName", "download"),
                             url = obj.optString("url"),
-                            status = if (interrupted) DownloadStatus.FAILED else status,
-                            bytesDownloaded = obj.optLong("bytesDownloaded"),
-                            totalBytes = obj.optLong("totalBytes", -1L),
-                            file = path?.let(::File)?.takeIf { it.exists() },
+                            status = when {
+                                recoveredFinishedFile -> DownloadStatus.DONE
+                                interrupted -> DownloadStatus.FAILED
+                                else -> status
+                            },
+                            bytesDownloaded = maxOf(obj.optLong("bytesDownloaded"), if (recoveredFinishedFile) localFile?.length() ?: 0L else 0L),
+                            totalBytes = if (recoveredFinishedFile) localFile?.length() ?: obj.optLong("totalBytes", -1L) else obj.optLong("totalBytes", -1L),
+                            file = localFile,
                             savedUri = uri,
-                            error = if (interrupted) "Interrupted when the app was closed" else obj.optString("error").takeIf { it.isNotBlank() && it != "null" },
+                            error = when {
+                                recoveredFinishedFile -> null
+                                interrupted -> "Interrupted when the app was closed"
+                                else -> obj.optString("error").takeIf { it.isNotBlank() && it != "null" }
+                            },
                             imported = obj.optBoolean("imported"),
                         ),
                     )
@@ -121,6 +131,44 @@ object BackgroundDownloadManager {
             loadedFromDisk = true
             persistItems()
         }
+    }
+
+    /** Reconcile the log with completed PDF files left by older versions or interrupted app sessions. */
+    fun reconcileLocalFiles(context: Context) {
+        val app = context.applicationContext
+        initialize(app)
+        val dir = downloadsDir(app)
+        val knownPaths = _items.value.mapNotNull { it.file?.absolutePath }.toSet()
+        val recovered = dir.listFiles()
+            ?.asSequence()
+            ?.filter { it.isFile && it.length() > 0L && !it.name.endsWith(".part", ignoreCase = true) }
+            ?.filter(::isPdfFile)
+            ?.filter { it.absolutePath !in knownPaths }
+            ?.map { file ->
+                DownloadItem(
+                    id = "recovered-${file.absolutePath.hashCode()}-${file.lastModified()}",
+                    fileName = file.name,
+                    url = "recovered-local-file",
+                    status = DownloadStatus.DONE,
+                    bytesDownloaded = file.length(),
+                    totalBytes = file.length(),
+                    file = file,
+                )
+            }
+            ?.toList()
+            .orEmpty()
+        if (recovered.isNotEmpty()) {
+            _items.update { current -> recovered + current }
+            persistItems()
+        }
+    }
+
+    private fun isPdfFile(file: File): Boolean {
+        if (file.extension.equals("pdf", ignoreCase = true)) return true
+        return runCatching {
+            val header = ByteArray(5)
+            file.inputStream().use { it.read(header) == header.size && String(header, Charsets.US_ASCII) == "%PDF-" }
+        }.getOrDefault(false)
     }
 
     private fun persistItems() {
@@ -483,7 +531,14 @@ object BackgroundDownloadManager {
     }
 
     fun markImported(id: String) {
-        updateItem(id) { it.copy(imported = true) }
+        updateItem(id) { item ->
+            val hasCompletedFile = item.file?.isFile == true || !item.savedUri.isNullOrBlank()
+            item.copy(
+                imported = true,
+                status = if (hasCompletedFile) DownloadStatus.DONE else item.status,
+                error = if (hasCompletedFile) null else item.error,
+            )
+        }
     }
 
     fun deleteItem(context: Context, id: String) {

@@ -78,7 +78,9 @@ import com.xnotes.platform.RepoPdfListing
 import com.xnotes.ui.icons.XnotesIcons
 import com.xnotes.ui.theme.LocalPalette
 import com.xnotes.ui.theme.toComposeColor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal enum class RepoImportTab { GITHUB, WEB, PW, STUDY_TUBE, VIDEO_PLAYER, DOWNLOADS }
 
@@ -117,6 +119,11 @@ internal fun RepoImportPane(
     var pwTabVisited by rememberSaveable(initialTab) { mutableStateOf(initialTab == RepoImportTab.PW) }
     var pwFullscreen by remember { mutableStateOf(false) }
     LaunchedEffect(context) { BackgroundDownloadManager.initialize(context) }
+    LaunchedEffect(activeTab, context) {
+        if (activeTab == RepoImportTab.DOWNLOADS) {
+            withContext(Dispatchers.IO) { BackgroundDownloadManager.reconcileLocalFiles(context) }
+        }
+    }
     val downloads by BackgroundDownloadManager.items.collectAsState()
 
     val textColor = palette.text.toComposeColor()
@@ -1047,12 +1054,12 @@ private fun DownloadsTab(
     var renamingItem by remember { mutableStateOf<DownloadItem?>(null) }
     var renameText by remember { mutableStateOf("") }
 
-    val doneItems = downloads.filter {
-        it.status == DownloadStatus.DONE && (it.file?.exists() == true || !it.savedUri.isNullOrBlank())
+    val importableItems = downloads.filter {
+        it.file?.isFile == true || !it.savedUri.isNullOrBlank()
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        if (doneItems.isNotEmpty()) {
+        if (importableItems.isNotEmpty()) {
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1060,7 +1067,7 @@ private fun DownloadsTab(
                 Button(
                     onClick = {
                         if (editor.browseRoot == null) editor.useInternalStorage()
-                        val imports = doneItems.mapNotNull { item ->
+                        val imports = importableItems.mapNotNull { item ->
                             val source = item.file?.takeIf { it.exists() }?.let { Uri.fromFile(it) }
                                 ?: item.savedUri?.let { Uri.parse(it) }
                                 ?: return@mapNotNull null
@@ -1076,7 +1083,7 @@ private fun DownloadsTab(
                     colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccentColor),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("Import All Done (${doneItems.size})", fontWeight = FontWeight.SemiBold)
+                    Text("Import Available PDFs (${importableItems.size})", fontWeight = FontWeight.SemiBold)
                 }
                 OutlinedButton(
                     onClick = { BackgroundDownloadManager.clearCompleted(context) },
@@ -1128,7 +1135,11 @@ private fun DownloadsTab(
                                         item.savedUri != null -> "Done · Saved to selected folder (${formatBytes(item.bytesDownloaded)})"
                                         else -> "Done (${formatBytes(item.bytesDownloaded)})"
                                     }
-                                    DownloadStatus.FAILED -> "Failed: ${item.error ?: "error"}"
+                                    DownloadStatus.FAILED -> if (item.file?.isFile == true || !item.savedUri.isNullOrBlank()) {
+                                        "Downloaded locally; folder save issue: ${item.error ?: "error"}"
+                                    } else {
+                                        "Failed: ${item.error ?: "error"}"
+                                    }
                                 }
                                 Text(
                                     subtitle,
@@ -1154,7 +1165,7 @@ private fun DownloadsTab(
                             }
                         }
 
-                        if (item.status == DownloadStatus.DONE && (item.file?.exists() == true || !item.savedUri.isNullOrBlank())) {
+                        if (item.file?.isFile == true || !item.savedUri.isNullOrBlank()) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = {
