@@ -427,7 +427,7 @@ object BackgroundDownloadManager {
         val destination = runCatching {
             DocumentsContract.createDocument(app.contentResolver, parent, mime, name)
         }.getOrNull() ?: throw IOException("The selected Notepad folder could not create $name")
-        try {
+        return try {
             val output = app.contentResolver.openOutputStream(destination, "wt")
                 ?: throw IOException("The selected Notepad folder refused $name")
             source.inputStream().use { input -> output.use { input.copyTo(it) } }
