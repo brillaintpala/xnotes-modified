@@ -67,8 +67,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.xnotes.theme.LocalXnotesPalette
-import com.xnotes.theme.toComposeColor
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
