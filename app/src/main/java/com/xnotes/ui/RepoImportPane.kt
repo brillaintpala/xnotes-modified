@@ -54,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -111,8 +112,8 @@ internal fun RepoImportPane(
     onFullscreenChanged: (Boolean) -> Unit = {},
 ) {
     val palette = LocalPalette.current
-    var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
-    var pwTabVisited by remember(initialTab) { mutableStateOf(initialTab == RepoImportTab.PW) }
+    var activeTab by rememberSaveable(initialTab) { mutableStateOf(initialTab) }
+    var pwTabVisited by rememberSaveable(initialTab) { mutableStateOf(initialTab == RepoImportTab.PW) }
     var pwFullscreen by remember { mutableStateOf(false) }
     val downloads by BackgroundDownloadManager.items.collectAsState()
 
@@ -727,6 +728,7 @@ private fun PWBrowserTab(
     onFullscreenChanged: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
+    var currentPageUrl by rememberSaveable { mutableStateOf<String?>(null) }
     var browser by remember { mutableStateOf<WebView?>(null) }
     var host by remember { mutableStateOf<FrameLayout?>(null) }
     var customView by remember { mutableStateOf<View?>(null) }
@@ -830,9 +832,19 @@ private fun PWBrowserTab(
                                     return uri.scheme?.lowercase() !in setOf("http", "https")
                                 }
 
+                                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                                    super.doUpdateVisitedHistory(view, url, isReload)
+                                    if (url?.let { Uri.parse(it).scheme?.lowercase() in setOf("http", "https") } == true) {
+                                        currentPageUrl = url
+                                    }
+                                }
+
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                     canGoBack = view?.canGoBack() == true
                                     canGoForward = view?.canGoForward() == true
+                                    if (url?.let { Uri.parse(it).scheme?.lowercase() in setOf("http", "https") } == true) {
+                                        currentPageUrl = url
+                                    }
                                     view?.let(::installPwWebDownloadHook)
                                 }
 
@@ -850,29 +862,9 @@ private fun PWBrowserTab(
                                     isUserGesture: Boolean,
                                     resultMsg: android.os.Message?,
                                 ): Boolean {
-                                    val popup = WebView(ctx).apply {
-                                        settings.javaScriptEnabled = true
-                                        webViewClient = object : WebViewClient() {
-                                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                                val target = request?.url ?: return false
-                                                if (target.scheme?.lowercase() in setOf("http", "https")) browser?.loadUrl(target.toString())
-                                                view?.let { popupView -> popupView.post { popupView.destroy() } }
-                                                return true
-                                            }
-
-                                        }
-                                    }
-                                    val message = resultMsg ?: run {
-                                        popup.destroy()
-                                        return false
-                                    }
-                                    val transport = message.obj as? WebView.WebViewTransport ?: run {
-                                        popup.destroy()
-                                        return false
-                                    }
-                                    transport.webView = popup
-                                    message.sendToTarget()
-                                    return true
+                                    // Do not turn target=_blank/window.open into a load in the active
+                                    // class page; PW stays on the current document during fullscreen.
+                                    return false
                                 }
 
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -950,7 +942,10 @@ private fun PWBrowserTab(
                                 )
                                 downloadNotice = "Saved to in-app Downloads: $fileName. Open Downloads to import it into Notepad."
                             }
-                            loadUrl("https://pw.live/")
+                            val resumeUrl = currentPageUrl?.takeIf {
+                                Uri.parse(it).scheme?.lowercase() in setOf("http", "https")
+                            } ?: "https://pw.live/"
+                            loadUrl(resumeUrl)
                         }
                         browser = page
                         host = container
@@ -982,11 +977,25 @@ private fun PWBrowserTab(
                 },
             )
             if (fullscreen && customView == null) {
-                Button(
-                    onClick = { setFullscreen(false) },
-                    modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-                ) { Text("Exit fullscreen", color = LocalPalette.current.onAccent.toComposeColor()) }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .size(48.dp)
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button) { setFullscreen(false) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "Exit fullscreen",
+                        color = LocalPalette.current.onAccent.toComposeColor(),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(accentColor)
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                    )
+                }
             }
         }
     }

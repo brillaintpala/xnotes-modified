@@ -402,84 +402,82 @@ private fun BackstageContent(
         }
     }
 
-    if (browserFullscreen && view == BackstageView.REPO_IMPORT) {
-        // Let the embedded page occupy the whole app window, including the normally persistent
-        // navigation rail/sidebar; the PW tab owns the in-page exit and system Back handlers.
+    val fullscreenBrowser = browserFullscreen && view == BackstageView.REPO_IMPORT
+
+    // Keep BackstageMain at one stable call site across fullscreen and compact/wide layout changes.
+    // A class may rotate the device on entry to fullscreen, crossing the 600 dp breakpoint; changing
+    // the parent branch here would dispose RepoImportPane, reset its selected tab, and destroy its WebView.
+    val width = animateDpAsState(if (railed) RAIL_WIDTH else SIDEBAR_WIDTH, tween(SIDEBAR_ANIM_MS), label = "sidebarWidth")
+    val mainModifier = if (compact || fullscreenBrowser) {
+        Modifier.fillMaxSize()
+    } else {
+        Modifier.fillMaxSize().layout { measurable, constraints ->
+            val inset = (if (railed) RAIL_WIDTH else width.value).roundToPx().coerceIn(0, constraints.maxWidth)
+            val w = constraints.maxWidth - inset
+            val placeable = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
+            layout(constraints.maxWidth, placeable.height) { placeable.place(inset, 0) }
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(palette.desk.toComposeColor())) {
         BackstageMain(
-            Modifier.fillMaxSize(), editor, view, compact, true, {}, { selectView(BackstageView.HOME) },
-            calls, createMode, { createMode = it }, onImportCodeTheme, onImportFont, onBackup, link,
-            { selectView(BackstageView.PREFERENCES) }, { selectView(BackstageView.REPO_IMPORT) },
-            browserFullscreen = true,
+            mainModifier,
+            editor, view, compact,
+            fullscreenBrowser || !compact || drawerOpen,
+            {
+                if (!fullscreenBrowser) {
+                    if (compact) { animateClose = true; drawerOpen = true } else setRailed(false)
+                }
+            },
+            { selectView(BackstageView.HOME) },
+            calls, createMode, { createMode = it }, onImportCodeTheme, onImportFont, onBackup, link, { selectView(BackstageView.PREFERENCES) },
+            { selectView(BackstageView.REPO_IMPORT) },
+            browserFullscreen = fullscreenBrowser,
             onBrowserFullscreenChanged = onBrowserFullscreenChanged,
         )
-    } else if (compact) {
-        Box(Modifier.fillMaxSize().background(palette.desk.toComposeColor())) {
-            BackstageMain(
-                Modifier.fillMaxSize(), editor, view, compact, drawerOpen, { animateClose = true; drawerOpen = true }, { selectView(BackstageView.HOME) },
-                calls, createMode, { createMode = it }, onImportCodeTheme, onImportFont, onBackup, link, { selectView(BackstageView.PREFERENCES) },
-                { selectView(BackstageView.REPO_IMPORT) },
-                browserFullscreen = false,
-                onBrowserFullscreenChanged = onBrowserFullscreenChanged,
-            )
-            AnimatedVisibility(
-                visible = drawerOpen,
-                enter = fadeIn(animationSpec = tween(SIDEBAR_ANIM_MS)),
-                exit = if (animateClose) fadeOut(animationSpec = tween(SIDEBAR_ANIM_MS)) else ExitTransition.None,
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                Box(Modifier.fillMaxSize().background(palette.materialColors.scrim.withAlpha(82).toComposeColor()).clickable { dismissDrawer() })
-            }
-            AnimatedVisibility(
-                visible = drawerOpen,
-                enter = slideInHorizontally(animationSpec = tween(SIDEBAR_ANIM_MS), initialOffsetX = { -it }),
-                exit = if (animateClose) slideOutHorizontally(animationSpec = tween(SIDEBAR_ANIM_MS), targetOffsetX = { -it }) else ExitTransition.None,
-            ) {
-                // Flush with the screen's edge, so only its open side is rounded.
-                val shape = MaterialTheme.shapes.large.copy(topStart = CornerSize(0.dp), bottomStart = CornerSize(0.dp))
-                BackstageSidebar(
-                    Modifier.width(DRAWER_WIDTH).background(palette.menuBg.toComposeColor(), shape).clip(shape).padding(vertical = SHEET_MARGIN),
-                    nav, dismissDrawer,
-                )
-            }
-        }
-    } else {
-        // Expanding pushes the explorer along with the panel; collapsing hands it the room at once and the panel
-        // folds away over it, as the old sidebar did, since resizing the grid on every frame is what a fold costs.
-        // The width is read only in layout, so neither direction recomposes anything.
-        val width = animateDpAsState(if (railed) RAIL_WIDTH else SIDEBAR_WIDTH, tween(SIDEBAR_ANIM_MS), label = "sidebarWidth")
-        Box(Modifier.fillMaxSize().background(palette.desk.toComposeColor())) {
-            // A navigation surface is always on screen here, so the panes never need their own menu button.
-            BackstageMain(
-                Modifier.fillMaxSize().layout { measurable, constraints ->
-                    val inset = (if (railed) RAIL_WIDTH else width.value).roundToPx().coerceIn(0, constraints.maxWidth)
-                    val w = constraints.maxWidth - inset
-                    val placeable = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
-                    layout(constraints.maxWidth, placeable.height) { placeable.place(inset, 0) }
-                },
-                editor, view, compact, true, { setRailed(false) }, { selectView(BackstageView.HOME) },
-                calls, createMode, { createMode = it }, onImportCodeTheme, onImportFont, onBackup, link, { selectView(BackstageView.PREFERENCES) },
-                { selectView(BackstageView.REPO_IMPORT) },
-                browserFullscreen = false,
-                onBrowserFullscreenChanged = onBrowserFullscreenChanged,
-            )
-            // Both stay composed so a fold never pays to build one; only the current one is measured and placed.
-            Layout(
-                content = {
-                    BackstageRail(Modifier.width(RAIL_WIDTH - SHEET_MARGIN), nav) { setRailed(false) }
-                    BackstageSidebar(Modifier.width(SIDEBAR_WIDTH - SHEET_MARGIN), nav) { setRailed(true) }
-                },
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .layout { measurable, constraints ->
-                        val w = width.value.roundToPx().coerceIn(constraints.minWidth, constraints.maxWidth)
-                        val placeable = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
-                        layout(w, placeable.height) { placeable.place(0, 0) }
-                    }
-                    .padding(start = SHEET_MARGIN, top = SHEET_MARGIN, bottom = SHEET_MARGIN)
-                    .floatingBar(),
-            ) { measurables, constraints ->
-                val shown = measurables[if (railed) 0 else 1].measure(Constraints(maxHeight = constraints.maxHeight, minHeight = constraints.maxHeight))
-                layout(constraints.maxWidth, constraints.maxHeight) { shown.place(0, 0) }
+
+        if (!fullscreenBrowser) {
+            if (compact) {
+                AnimatedVisibility(
+                    visible = drawerOpen,
+                    enter = fadeIn(animationSpec = tween(SIDEBAR_ANIM_MS)),
+                    exit = if (animateClose) fadeOut(animationSpec = tween(SIDEBAR_ANIM_MS)) else ExitTransition.None,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    Box(Modifier.fillMaxSize().background(palette.materialColors.scrim.withAlpha(82).toComposeColor()).clickable { dismissDrawer() })
+                }
+                AnimatedVisibility(
+                    visible = drawerOpen,
+                    enter = slideInHorizontally(animationSpec = tween(SIDEBAR_ANIM_MS), initialOffsetX = { -it }),
+                    exit = if (animateClose) slideOutHorizontally(animationSpec = tween(SIDEBAR_ANIM_MS), targetOffsetX = { -it }) else ExitTransition.None,
+                ) {
+                    // Flush with the screen's edge, so only its open side is rounded.
+                    val shape = MaterialTheme.shapes.large.copy(topStart = CornerSize(0.dp), bottomStart = CornerSize(0.dp))
+                    BackstageSidebar(
+                        Modifier.width(DRAWER_WIDTH).background(palette.menuBg.toComposeColor(), shape).clip(shape).padding(vertical = SHEET_MARGIN),
+                        nav, dismissDrawer,
+                    )
+                }
+            } else {
+                // Both stay composed so a fold never pays to build one; only the current one is measured and placed.
+                Layout(
+                    content = {
+                        BackstageRail(Modifier.width(RAIL_WIDTH - SHEET_MARGIN), nav) { setRailed(false) }
+                        BackstageSidebar(Modifier.width(SIDEBAR_WIDTH - SHEET_MARGIN), nav) { setRailed(true) }
+                    },
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .layout { measurable, constraints ->
+                            val w = width.value.roundToPx().coerceIn(constraints.minWidth, constraints.maxWidth)
+                            val placeable = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
+                            layout(w, placeable.height) { placeable.place(0, 0) }
+                        }
+                        .padding(start = SHEET_MARGIN, top = SHEET_MARGIN, bottom = SHEET_MARGIN)
+                        .floatingBar(),
+                ) { measurables, constraints ->
+                    val shown = measurables[if (railed) 0 else 1].measure(Constraints(maxHeight = constraints.maxHeight, minHeight = constraints.maxHeight))
+                    layout(constraints.maxWidth, constraints.maxHeight) { shown.place(0, 0) }
+                }
             }
         }
     }
