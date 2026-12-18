@@ -57,6 +57,7 @@
 - **Make it yours**: rearrange the toolbar, float it or dock it on any edge, and pick its size.
 - **Split view**: two notes side by side.
 - **A real file explorer**: grid, gallery, list, column and timeline views, with plenty to customise.
+- **Hidden PW browser tab**: browse PW inside Notepad, use page fullscreen and browser downloads, then import downloaded PDFs into notes from the in-app Downloads panel.
 - **Your notes, your folders**: notes are saved as files in a folder you choose, not locked away in an app's database, so you stay in full control of them.
 - **Works with stylus pens**: S Pen and many others.
 - **Always editable**: nothing gets flattened, so every stroke can be moved, restyled or erased later.
