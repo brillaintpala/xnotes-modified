@@ -27,8 +27,13 @@ android {
         targetSdk = 36
         versionCode = 74
         versionName = "0.9.13"
+        val allAbis = project.findProperty("allAbis")?.toString()?.toBoolean() == true
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += if (allAbis) {
+                listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+            } else {
+                listOf("arm64-v8a", "armeabi-v7a")
+            }
         }
         externalNativeBuild {
             cmake {
