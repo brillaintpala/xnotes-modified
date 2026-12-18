@@ -21,8 +21,8 @@ internal fun installPwWebDownloadHook(webView: WebView) {
             return btoa(binary);
           }
 
-          function saveBlob(blob, name) {
-            const id = api.begin(name || 'pw-download.bin', blob.type || 'application/octet-stream');
+          function saveBlob(blob, name, existingId) {
+            const id = existingId || api.begin(name || 'pw-download.bin', blob.type || 'application/octet-stream');
             if (!id) return Promise.reject(new Error('Could not create an in-app download'));
             const reader = blob.stream().getReader();
             function pump() {
@@ -44,7 +44,7 @@ internal fun installPwWebDownloadHook(webView: WebView) {
             });
           }
 
-          window.__notepadPwDownload = function(href, name, mime) {
+          window.__notepadPwDownload = function(href, name, mime, existingId) {
             if (typeof href === 'string' && /^https?:/i.test(href)) {
               return api.enqueueUrl(href, name || '', mime || '', document.location.href, navigator.userAgent);
             }
@@ -53,8 +53,9 @@ internal fun installPwWebDownloadHook(webView: WebView) {
               return response.blob();
             }).then(function(blob) {
               if (!blob.type && mime) blob = new Blob([blob], {type: mime});
-              return saveBlob(blob, name || 'pw-download.bin');
+              return saveBlob(blob, name || 'pw-download.bin', existingId);
             }).catch(function(error) {
+              if (existingId) api.fail(existingId, String(error));
               console.warn('Notepad in-app download failed', error);
               return false;
             });
@@ -92,4 +93,26 @@ internal fun installPwWebDownloadHook(webView: WebView) {
         """.trimIndent(),
         null,
     )
+}
+
+/** Start a WebView blob/data download against a manager session created by the native callback. */
+internal fun startPwBlobDownload(webView: WebView, url: String, fileName: String, mimeType: String, downloadId: String) {
+    installPwWebDownloadHook(webView)
+    val js = """
+        (function retryPwDownload(attempt) {
+          if (typeof window.__notepadPwDownload === 'function') {
+            window.__notepadPwDownload(
+              ${org.json.JSONObject.quote(url)},
+              ${org.json.JSONObject.quote(fileName)},
+              ${org.json.JSONObject.quote(mimeType)},
+              ${org.json.JSONObject.quote(downloadId)}
+            );
+          } else if (attempt > 0) {
+            setTimeout(function() { retryPwDownload(attempt - 1); }, 100);
+          } else if (window.NotepadPwDownloads) {
+            window.NotepadPwDownloads.fail(${org.json.JSONObject.quote(downloadId)}, 'PW download handler did not initialize');
+          }
+        })(20);
+    """.trimIndent()
+    webView.evaluateJavascript(js, null)
 }

@@ -950,9 +950,21 @@ private fun PWBrowserTab(
                                 val scheme = runCatching { Uri.parse(url).scheme?.lowercase() }.getOrNull()
                                 val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
                                 if (scheme == "blob" || scheme == "data") {
-                                    val js = "window.__notepadPwDownload && window.__notepadPwDownload(${org.json.JSONObject.quote(url)}, ${org.json.JSONObject.quote(fileName)}, ${org.json.JSONObject.quote(mimeType ?: "application/octet-stream")});"
-                                    browser?.evaluateJavascript(js, null)
-                                    downloadNotice = "Saving $fileName to in-app Downloads…"
+                                    val contentType = mimeType ?: "application/octet-stream"
+                                    val id = BackgroundDownloadManager.beginBlobDownload(
+                                        context = context,
+                                        suggestedFileName = fileName,
+                                        mimeType = contentType,
+                                        destinationTreeUri = editor.browseRoot,
+                                    )
+                                    val page = browser
+                                    if (id.isBlank() || page == null) {
+                                        if (id.isNotBlank()) BackgroundDownloadManager.failBlobDownload(id, "PW page is no longer available")
+                                        downloadNotice = "Could not start $fileName. Open Downloads for details."
+                                    } else {
+                                        startPwBlobDownload(page, url, fileName, contentType, id)
+                                        downloadNotice = "Downloading $fileName. Progress is in Downloads."
+                                    }
                                     return@setDownloadListener
                                 }
                                 if (scheme !in setOf("http", "https")) {
@@ -1013,6 +1025,16 @@ private fun PWBrowserTab(
                     customViewCallback = null
                 },
             )
+            if (fullscreen) {
+                Box(
+                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    TextButton(onClick = onDownloads) {
+                        Text("Downloads", color = LocalPalette.current.onAccent.toComposeColor())
+                    }
+                }
+            }
             if (fullscreen && customView == null) {
                 Box(
                     modifier = Modifier
