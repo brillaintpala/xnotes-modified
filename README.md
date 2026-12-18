@@ -57,6 +57,7 @@
 - **Make it yours**: rearrange the toolbar, float it or dock it on any edge, and pick its size.
 - **Split view**: two notes side by side.
 - **A real file explorer**: grid, gallery, list, column and timeline views, with plenty to customise.
+- **Hidden study and video tools**: Study Tube embeds YouTube with an AI Study Gate (uses your configured NVIDIA key), live caption translation and optional text-to-speech dubbing; the offline video player opens local/downloaded videos with seek gestures, speed, resize, loop and screen-lock controls. Adapted from [brillaintpala/xnotes-modified](https://github.com/brillaintpala/xnotes-modified) under the MIT License.
 - **Hidden PW browser tab**: browse PW inside Notepad, use page fullscreen and browser downloads, then import downloaded PDFs into notes from the in-app Downloads panel.
 - **Your notes, your folders**: notes are saved as files in a folder you choose, not locked away in an app's database, so you stay in full control of them.
 - **Works with stylus pens**: S Pen and many others.

@@ -80,7 +80,7 @@ import com.xnotes.ui.theme.LocalPalette
 import com.xnotes.ui.theme.toComposeColor
 import kotlinx.coroutines.launch
 
-internal enum class RepoImportTab { GITHUB, WEB, PW, DOWNLOADS }
+internal enum class RepoImportTab { GITHUB, WEB, PW, STUDY_TUBE, VIDEO_PLAYER, DOWNLOADS }
 
 private const val ANNAS_ARCHIVE_URL = "https://annas-archive.gl/"
 private val ALLOWED_BROWSE_HOSTS = listOf("annas-archive.gl")
@@ -161,6 +161,12 @@ internal fun RepoImportPane(
                 TabChip("PW", activeTab == RepoImportTab.PW, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
                     activeTab = RepoImportTab.PW
                 }
+                TabChip("Study Tube", activeTab == RepoImportTab.STUDY_TUBE, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
+                    activeTab = RepoImportTab.STUDY_TUBE
+                }
+                TabChip("Video Player", activeTab == RepoImportTab.VIDEO_PLAYER, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
+                    activeTab = RepoImportTab.VIDEO_PLAYER
+                }
                 TabChip(dlLabel, activeTab == RepoImportTab.DOWNLOADS, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
                     activeTab = RepoImportTab.DOWNLOADS
                 }
@@ -184,6 +190,8 @@ internal fun RepoImportPane(
                         onFullscreenChanged(it)
                     },
                 )
+                RepoImportTab.STUDY_TUBE -> StudyTubeTab()
+                RepoImportTab.VIDEO_PLAYER -> NewPipeVideoPlayerTab()
                 RepoImportTab.DOWNLOADS -> DownloadsTab(
                     editor = editor,
                     downloads = downloads,
