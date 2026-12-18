@@ -67,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.xnotes.ui.theme.LocalPalette
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
@@ -194,9 +195,9 @@ private fun formatDuration(ms: Long): String {
 @Composable
 internal fun NewPipeVideoPlayerTab() {
     val context = LocalContext.current
-    val palette = LocalXnotesPalette.current
-    val textColor = palette.onBackground.toComposeColor()
-    val subtleColor = palette.onSurfaceMuted.toComposeColor()
+    val palette = LocalPalette.current
+    val textColor = palette.text.toComposeColor()
+    val subtleColor = palette.textDim.toComposeColor()
     val surfaceColor = palette.surface.toComposeColor()
     val accentColor = palette.accent.toComposeColor()
     val onAccentColor = palette.onAccent.toComposeColor()
