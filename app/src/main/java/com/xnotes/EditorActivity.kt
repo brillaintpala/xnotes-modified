@@ -618,7 +618,7 @@ private fun EditorScreen(
     val saveAudioLauncher = rememberInAppSaveFileLauncher(editor, "application/octet-stream") { uri ->
         val pending = pendingSaveAudio
         pendingSaveAudio = null
-        if (uri == null || pending == null) return@rememberLauncherForActivityResult
+        if (uri == null || pending == null) return@rememberInAppSaveFileLauncher
         val (pane, item) = pending
         val file = item.audio.file
         scope.launch {
@@ -731,7 +731,7 @@ private fun EditorScreen(
 
     // A settings backup written where the user picks, or read and held for the go-ahead to apply it.
     val exportSettingsLauncher = rememberInAppSaveFileLauncher(editor, "application/zip") { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberInAppSaveFileLauncher
         scope.launch {
             val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { resolver.openOutputStream(uri, "wt")?.use { editor.exportSettings(it) } != null }.getOrDefault(false)
