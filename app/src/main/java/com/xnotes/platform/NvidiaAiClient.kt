@@ -37,6 +37,7 @@ object NvidiaAiClient {
     private const val KEY_VISION_MODEL = "vision_model"
     private const val KEY_IMAGE_GEN_MODEL = "image_gen_model"
     private const val KEY_REASONING_MODE = "reasoning_mode"
+    private const val KEY_REASONING_RATE = "reasoning_rate"
     private const val KEY_CACHED_TEXT_MODELS = "cached_text_models"
     private const val KEY_CACHED_VISION_MODELS = "cached_vision_models"
     private const val KEY_MODELS_UPDATED_AT = "models_updated_at"
@@ -141,6 +142,16 @@ object NvidiaAiClient {
     fun setReasoningMode(context: Context, mode: String) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_REASONING_MODE, mode).apply()
+    }
+
+    /** Reasoning rate / effort slider value from 0.0f (fast/low) to 1.0f (deep/max). */
+    fun getReasoningRate(context: Context): Float =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getFloat(KEY_REASONING_RATE, 0.5f)
+            .coerceIn(0f, 1f)
+
+    fun setReasoningRate(context: Context, rate: Float) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putFloat(KEY_REASONING_RATE, rate.coerceIn(0f, 1f)).apply()
     }
 
     fun getCachedTextModels(context: Context): List<String> {
@@ -297,6 +308,7 @@ object NvidiaAiClient {
         context: Context,
         history: List<AiMessage>,
         image: Bitmap? = null,
+        extraSystemContext: String? = null,
         onPhase: (AiRequestPhase) -> Unit = {},
         onThinkingDelta: (String) -> Unit = {},
         onAnswerDelta: (String) -> Unit = {},
@@ -315,7 +327,12 @@ object NvidiaAiClient {
         }
 
         val messages = JSONArray().apply {
-            put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
+            val fullSystem = if (!extraSystemContext.isNullOrBlank()) {
+                "$SYSTEM_PROMPT\n\n$extraSystemContext"
+            } else {
+                SYSTEM_PROMPT
+            }
+            put(JSONObject().put("role", "system").put("content", fullSystem))
             history.forEachIndexed { idx, m ->
                 val isLastUser = m.isUser && idx == history.lastIndex
                 if (isLastUser && image != null) {
@@ -331,17 +348,42 @@ object NvidiaAiClient {
             }
         }
 
+        val reasoning = getReasoningMode(context)
+        val reasoningRate = getReasoningRate(context)
+        val reasoningOn = reasoning != "off"
+        val maxTokens = if (reasoningOn && supportsReasoning(model)) {
+            (3072 + (reasoningRate * 5120).toInt()).coerceIn(3072, 8192)
+        } else {
+            4096
+        }
+
         val payload = JSONObject()
             .put("model", model)
             .put("messages", messages)
-            .put("temperature", 0.3)
-            .put("max_tokens", 2048)
+            .put("temperature", if (reasoningOn) 0.6 else 0.3)
+            .put("max_tokens", maxTokens)
             .put("stream", true)
             .put("stream_options", JSONObject().put("include_usage", true))
 
-        val reasoning = getReasoningMode(context)
-        if (supportsReasoning(model) && reasoning != "off") {
-            payload.put("chat_template_kwargs", JSONObject().put("enable_thinking", true))
+        if (supportsReasoning(model)) {
+            if (reasoningOn) {
+                val effort = when {
+                    reasoningRate < 0.34f -> "low"
+                    reasoningRate < 0.67f -> "medium"
+                    else -> "high"
+                }
+                payload.put(
+                    "chat_template_kwargs",
+                    JSONObject().put("thinking", true).put("enable_thinking", true),
+                )
+                payload.put("reasoning_effort", effort)
+            } else {
+                // Explicitly disable thinking on server so Reasoning OFF actually works!
+                payload.put(
+                    "chat_template_kwargs",
+                    JSONObject().put("thinking", false).put("enable_thinking", false),
+                )
+            }
         }
 
         onPhase(AiRequestPhase.CONNECTING)
@@ -428,12 +470,17 @@ object NvidiaAiClient {
             val thinkEndMs = if (firstAnswerMs > 0L) firstAnswerMs else System.currentTimeMillis()
             val thinkSec = (((thinkEndMs - startedMs) + 500L) / 1000L).toInt().coerceAtLeast(1)
 
-            // STRICT SEPARATION: never dump internal reasoning into finalAnswer!
-            if (finalAnswer.isEmpty() || finalAnswer == "null") {
-                throw IOException("Model '$model' returned no final answer text. Try another model or retry.")
+            val resolvedAnswer = when {
+                finalAnswer.isNotEmpty() && finalAnswer != "null" -> finalAnswer
+                finalThinking.isNotEmpty() -> {
+                    // Model reached max_tokens during thinking or emitted answer inside reasoning_content
+                    val tail = finalThinking.split("\n\n").lastOrNull { it.isNotBlank() } ?: finalThinking
+                    "$tail\n\n*(Note: Model spent its token budget while thinking. Increase the Reasoning Rate slider or turn Reasoning OFF for a fuller answer.)*"
+                }
+                else -> throw IOException("Model '$model' returned an empty response. Try another model or retry.")
             }
             onPhase(AiRequestPhase.COMPLETED)
-            StreamResult(answer = finalAnswer, thinking = finalThinking, thinkingSeconds = thinkSec)
+            StreamResult(answer = resolvedAnswer, thinking = finalThinking, thinkingSeconds = thinkSec)
         } finally {
             conn.disconnect()
         }

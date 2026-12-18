@@ -48,6 +48,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -73,7 +75,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xnotes.platform.AiChatController
 import com.xnotes.platform.AiChatStore
+import com.xnotes.platform.ImageClipboard
 import com.xnotes.platform.NvidiaAiClient
+import com.xnotes.platform.WebSearchClient
 import com.xnotes.ui.icons.XnotesIcons
 import com.xnotes.ui.theme.LocalPalette
 import com.xnotes.ui.theme.toComposeColor
@@ -146,6 +150,10 @@ fun AiAssistantSheet(
     var selectedVisionModel by remember { mutableStateOf(NvidiaAiClient.getVisionModel(context)) }
     var selectedImageGenModel by remember { mutableStateOf(NvidiaAiClient.getImageGenModel(context)) }
     var reasoningMode by remember { mutableStateOf(NvidiaAiClient.getReasoningMode(context)) }
+    var reasoningRate by remember { mutableStateOf(NvidiaAiClient.getReasoningRate(context)) }
+    var webSearchEnabled by remember { mutableStateOf(WebSearchClient.isEnabled(context)) }
+    var tavilyKeyDraft by remember { mutableStateOf(WebSearchClient.getTavilyKey(context)) }
+    var searxngTemplateDraft by remember { mutableStateOf(WebSearchClient.getSearxngTemplate(context)) }
     var refreshingModels by remember { mutableStateOf(false) }
     var modelRefreshNote by remember { mutableStateOf<String?>(null) }
 
@@ -198,11 +206,10 @@ fun AiAssistantSheet(
         if (NvidiaAiClient.isModelCacheStale(context)) doRefreshModels(silent = true)
     }
 
-    // Track last handled request ID so reopening the sheet doesn't re-trigger an old request
-    var lastHandledRequestId by remember { mutableStateOf<String?>(null) }
+    // Track last handled request ID in process-scoped AiChatController so closing & reopening
+    // the sheet NEVER cancels an active response or blanks the chat.
     LaunchedEffect(request?.id) {
-        if (request == null || request.id == lastHandledRequestId) return@LaunchedEffect
-        lastHandledRequestId = request.id
+        if (request == null || !AiChatController.shouldHandleRequest(request.id)) return@LaunchedEffect
         val promptText = when {
             !request.text.isNullOrBlank() -> request.text.trim()
             request.image != null -> "Solve or explain this cropped question step-by-step."
@@ -430,6 +437,68 @@ fun AiAssistantSheet(
                                 }
                             }
 
+                            // Reasoning Rate / Effort Slider
+                            Spacer(Modifier.height(4.dp))
+                            val effortLabel = when {
+                                reasoningMode == "off" -> "Off"
+                                reasoningRate < 0.34f -> "Low (${(reasoningRate * 100).toInt()}%)"
+                                reasoningRate < 0.67f -> "Medium (${(reasoningRate * 100).toInt()}%)"
+                                else -> "High (${(reasoningRate * 100).toInt()}%)"
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Reasoning Rate", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Text(effortLabel, color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Slider(
+                                value = reasoningRate,
+                                onValueChange = { v ->
+                                    reasoningRate = v
+                                    NvidiaAiClient.setReasoningRate(context, v)
+                                    if (reasoningMode == "off" && v > 0f) {
+                                        reasoningMode = "high"
+                                        NvidiaAiClient.setReasoningMode(context, "high")
+                                    }
+                                },
+                                valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
+                            )
+
+                            // Web Search Settings (Tavily first -> SearXNG fallback)
+                            Text("Web Search (Tavily → SearXNG fallback)", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            OutlinedTextField(
+                                value = tavilyKeyDraft,
+                                onValueChange = { tavilyKeyDraft = it },
+                                label = { Text("Tavily API Key (tried first)", fontSize = 11.5.sp) },
+                                placeholder = { Text("tvly-...", fontSize = 11.5.sp) },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = textColor,
+                                    unfocusedTextColor = textColor,
+                                    focusedBorderColor = accent,
+                                    unfocusedBorderColor = borderColor,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = searxngTemplateDraft,
+                                onValueChange = { searxngTemplateDraft = it },
+                                label = { Text("SearXNG URL (fallback if Tavily used up)", fontSize = 11.5.sp) },
+                                placeholder = { Text("https://<site>.com/search?q=YOUR_QUERY&format=json", fontSize = 11.sp) },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = textColor,
+                                    unfocusedTextColor = textColor,
+                                    focusedBorderColor = accent,
+                                    unfocusedBorderColor = borderColor,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+
                             modelRefreshNote?.let { Text(it, color = mutedColor, fontSize = 11.sp) }
 
                             Spacer(Modifier.height(4.dp))
@@ -439,7 +508,10 @@ fun AiAssistantSheet(
                                     NvidiaAiClient.setModel(context, selectedTextModel)
                                     NvidiaAiClient.setVisionModel(context, selectedVisionModel)
                                     NvidiaAiClient.setImageGenModel(context, selectedImageGenModel)
-                                    Toast.makeText(context, "NVIDIA AI settings saved", Toast.LENGTH_SHORT).show()
+                                    NvidiaAiClient.setReasoningRate(context, reasoningRate)
+                                    WebSearchClient.setTavilyKey(context, tavilyKeyDraft)
+                                    WebSearchClient.setSearxngTemplate(context, searxngTemplateDraft)
+                                    Toast.makeText(context, "NVIDIA AI & Search settings saved", Toast.LENGTH_SHORT).show()
                                     doRefreshModels(silent = true)
                                     view = AiSheetView.CHAT
                                 },
@@ -509,7 +581,13 @@ fun AiAssistantSheet(
                         )
                         Spacer(Modifier.height(6.dp))
 
-                        // Compact NVIDIA API Usage & Rate-Limit Monitor
+                        // Compact Context, Usage & Controls Viewer (inspired by brilliantpala.base44.app)
+                        val estContextTokens = remember(chatState.messages) {
+                            (chatState.messages.sumOf { it.text.length + it.thinking.length } / 4).coerceAtLeast(0)
+                        }
+                        val contextMax = 128_000
+                        val contextPct = ((estContextTokens.toFloat() / contextMax) * 100f).coerceIn(0f, 100f)
+
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -525,18 +603,57 @@ fun AiAssistantSheet(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = "NVIDIA AI · ${apiUsage.connectionStatus} · ${chatState.phase.label}",
+                                    text = "Ctx ${estContextTokens}t (${"%.1f".format(contextPct)}%) · ${chatState.statusText.ifBlank { chatState.phase.label }}",
                                     color = if (apiUsage.isRateLimited) palette.danger.toComposeColor() else mutedColor,
                                     fontSize = 11.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                Icon(
-                                    if (showUsagePanel) XnotesIcons.chevronUp else XnotesIcons.chevronDown,
-                                    contentDescription = "API status",
-                                    tint = mutedColor,
-                                    modifier = Modifier.size(14.dp),
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = if (webSearchEnabled) "Search: ON" else "Search: OFF",
+                                        color = if (webSearchEnabled) accent else mutedColor,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(if (webSearchEnabled) accent.copy(alpha = 0.14f) else Color.Transparent)
+                                            .clickable {
+                                                webSearchEnabled = !webSearchEnabled
+                                                WebSearchClient.setEnabled(context, webSearchEnabled)
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                    Icon(
+                                        if (showUsagePanel) XnotesIcons.chevronUp else XnotesIcons.chevronDown,
+                                        contentDescription = "Context & API status",
+                                        tint = mutedColor,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                            if (showUsagePanel) {
+                                Spacer(Modifier.height(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(borderColor.copy(alpha = 0.4f)),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .fillMaxWidth((contextPct / 100f).coerceIn(0.02f, 1f))
+                                            .background(accent),
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "Messages: ${chatState.messages.size} · Search: ${chatState.lastSearchProvider ?: (if (WebSearchClient.isConfigured(context)) "Ready" else "Not configured")} · Reasoning: ${if (reasoningMode == "off") "OFF" else "${(reasoningRate * 100).toInt()}%"}",
+                                    color = mutedColor,
+                                    fontSize = 10.5.sp,
                                 )
                             }
                             AnimatedVisibility(visible = showUsagePanel) {
@@ -760,13 +877,36 @@ fun AiAssistantSheet(
                                 }
                             }
 
-                            // Live DeepSeek-style Thinking + Separate Streaming Answer
+                            // Live step-by-step process pipeline + DeepSeek-style Thinking + Separate Streaming Answer
                             if (chatState.isResponding) {
                                 item {
                                     Column(
                                         modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
+                                        if (chatState.processSteps.isNotEmpty()) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(cardBg)
+                                                    .border(1.dp, borderColor, RoundedCornerShape(10.dp))
+                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            ) {
+                                                chatState.processSteps.forEachIndexed { sIdx, stepText ->
+                                                    val isCurrent = sIdx == chatState.processSteps.lastIndex
+                                                    Text(
+                                                        text = (if (isCurrent) "● " else "✓ ") + stepText,
+                                                        color = if (isCurrent) accent else mutedColor,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
                                         DeepSeekThinkingBox(
                                             thinkingText = chatState.thinkingContent,
                                             elapsedSeconds = 0,
@@ -924,8 +1064,26 @@ fun AiAssistantSheet(
                                     enabled = supportsVision,
                                     modifier = Modifier.size(34.dp).alpha(if (supportsVision) 1f else 0.32f),
                                 ) {
-                                    Icon(XnotesIcons.camera, contentDescription = "In-app camera", tint = textColor, modifier = Modifier.size(18.dp))
+                                    Icon(XnotesIcons.camera, contentDescription = "Camera", tint = textColor, modifier = Modifier.size(18.dp))
                                 }
+                                Text(
+                                    text = "Paste Img",
+                                    color = if (supportsVision) accent else mutedColor,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = supportsVision) {
+                                            val bmp = ImageClipboard.paste(context)
+                                            if (bmp != null) {
+                                                pendingImage = bmp
+                                                Toast.makeText(context, "Image pasted to prompt", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                Toast.makeText(context, "No image in clipboard", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                )
                                 IconButton(
                                     onClick = {
                                         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {

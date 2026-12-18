@@ -38,6 +38,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
+import com.xnotes.platform.ImageClipboard
 import com.xnotes.ui.icons.XnotesIcons
 import com.xnotes.ui.theme.LocalPalette
 import com.xnotes.ui.theme.toComposeColor
@@ -135,13 +137,29 @@ internal fun AiCropOverlay(
                 .padding(horizontal = 14.dp, vertical = 6.dp),
         )
 
+        val context = LocalContext.current
+        fun cropCurrentRegion(): Bitmap {
+            val vw = viewSize.width.coerceAtLeast(1).toFloat()
+            val vh = viewSize.height.coerceAtLeast(1).toFloat()
+            val scale = min(vw / frame.width.toFloat(), vh / frame.height.toFloat()).coerceAtLeast(0.0001f)
+            val offX = (vw - frame.width * scale) / 2f
+            val offY = (vh - frame.height * scale) / 2f
+            val cx = ((boxLeft - offX) / scale).toInt().coerceIn(0, frame.width - 1)
+            val cy = ((boxTop - offY) / scale).toInt().coerceIn(0, frame.height - 1)
+            val cr = ((boxRight - offX) / scale).toInt().coerceIn(cx + 1, frame.width)
+            val cb = ((boxBottom - offY) / scale).toInt().coerceIn(cy + 1, frame.height)
+            val cw = (cr - cx).coerceIn(1, frame.width - cx)
+            val ch = (cb - cy).coerceIn(1, frame.height - cy)
+            return Bitmap.createBitmap(frame, cx, cy, cw, ch)
+        }
+
         Row(
             Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 28.dp)
                 .background(palette.menuBg.toComposeColor().copy(alpha = 0.95f), RoundedCornerShape(20.dp))
                 .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             OutlinedButton(
@@ -150,21 +168,18 @@ internal fun AiCropOverlay(
             ) {
                 Text("Cancel", color = palette.text.toComposeColor())
             }
+            OutlinedButton(
+                onClick = {
+                    ImageClipboard.copy(context, cropCurrentRegion())
+                    onCancel()
+                },
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text("Copy", color = palette.text.toComposeColor(), fontWeight = FontWeight.Medium)
+            }
             Button(
                 onClick = {
-                    val vw = viewSize.width.coerceAtLeast(1).toFloat()
-                    val vh = viewSize.height.coerceAtLeast(1).toFloat()
-                    val scale = min(vw / frame.width.toFloat(), vh / frame.height.toFloat()).coerceAtLeast(0.0001f)
-                    val offX = (vw - frame.width * scale) / 2f
-                    val offY = (vh - frame.height * scale) / 2f
-                    val cx = ((boxLeft - offX) / scale).toInt().coerceIn(0, frame.width - 1)
-                    val cy = ((boxTop - offY) / scale).toInt().coerceIn(0, frame.height - 1)
-                    val cr = ((boxRight - offX) / scale).toInt().coerceIn(cx + 1, frame.width)
-                    val cb = ((boxBottom - offY) / scale).toInt().coerceIn(cy + 1, frame.height)
-                    val cw = (cr - cx).coerceIn(1, frame.width - cx)
-                    val ch = (cb - cy).coerceIn(1, frame.height - cy)
-                    val cropped = Bitmap.createBitmap(frame, cx, cy, cw, ch)
-                    onConfirm(cropped)
+                    onConfirm(cropCurrentRegion())
                 },
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = onAccent),

@@ -24,11 +24,14 @@ data class AiChatUiState(
     val sessionId: String = UUID.randomUUID().toString(),
     val title: String = "New Chat",
     val messages: List<AiMessage> = emptyList(),
+    val messageImages: Map<Int, Bitmap> = emptyMap(),
     val thinkingContent: String = "",
     val answerContent: String = "",
     val phase: AiRequestPhase = AiRequestPhase.IDLE,
     val isResponding: Boolean = false,
     val statusText: String = "",
+    val processSteps: List<String> = emptyList(),
+    val lastSearchProvider: String? = null,
     val errorText: String? = null,
     val queue: List<QueuedPrompt> = emptyList(),
     val generatedImages: List<Pair<String, Bitmap>> = emptyList(),
@@ -42,9 +45,17 @@ data class AiChatUiState(
 object AiChatController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var activeJob: Job? = null
+    @Volatile
+    private var lastHandledRequestId: String? = null
 
     private val _state = MutableStateFlow(AiChatUiState())
     val state: StateFlow<AiChatUiState> = _state.asStateFlow()
+
+    fun shouldHandleRequest(requestId: String?): Boolean {
+        if (requestId.isNullOrBlank() || requestId == lastHandledRequestId) return false
+        lastHandledRequestId = requestId
+        return true
+    }
 
     fun init(context: Context) {
         AiChatStore.load(context.applicationContext)
@@ -73,10 +84,12 @@ object AiChatController {
         val sid = UUID.randomUUID().toString()
         val resolvedTitle = title ?: if (image != null) "Cropped Question" else text.take(60)
         val initial = listOf(AiMessage(isUser = true, text = text, hasImage = image != null))
+        val imgs = if (image != null) mapOf(0 to image) else emptyMap()
         _state.value = AiChatUiState(
             sessionId = sid,
             title = resolvedTitle,
             messages = initial,
+            messageImages = imgs,
         )
         persistCurrent(context.applicationContext)
         runStream(context.applicationContext, initial, image)
@@ -99,8 +112,10 @@ object AiChatController {
         val isFirst = cur.messages.isEmpty()
         val sid = if (isFirst) UUID.randomUUID().toString() else cur.sessionId
         val title = if (isFirst) clean.take(60) else cur.title
+        val newIdx = cur.messages.size
         val next = cur.messages + AiMessage(isUser = true, text = clean, hasImage = image != null)
-        _state.update { it.copy(sessionId = sid, title = title, messages = next, errorText = null) }
+        val nextImgs = if (image != null) cur.messageImages + (newIdx to image) else cur.messageImages
+        _state.update { it.copy(sessionId = sid, title = title, messages = next, messageImages = nextImgs, errorText = null) }
         persistCurrent(context.applicationContext)
         runStream(context.applicationContext, next, image)
     }
@@ -115,8 +130,9 @@ object AiChatController {
         if (cur.isResponding || cur.messages.isEmpty()) return
         val trimmed = if (!cur.messages.last().isUser) cur.messages.dropLast(1) else cur.messages
         if (trimmed.isEmpty()) return
+        val preservedImage = cur.messageImages[trimmed.lastIndex]
         _state.update { it.copy(messages = trimmed, errorText = null) }
-        runStream(context.applicationContext, trimmed, image = null)
+        runStream(context.applicationContext, trimmed, image = preservedImage)
     }
 
     fun editAndResubmit(context: Context, userMessageIndex: Int, newText: String) {
@@ -127,10 +143,23 @@ object AiChatController {
         activeJob = null
         val cur = _state.value
         if (userMessageIndex !in cur.messages.indices || !cur.messages[userMessageIndex].isUser) return
-        val kept = cur.messages.take(userMessageIndex) + cur.messages[userMessageIndex].copy(text = clean)
-        _state.update { it.copy(messages = kept, errorText = null, thinkingContent = "", answerContent = "") }
+        val preservedImage = cur.messageImages[userMessageIndex]
+        val keptImgs = cur.messageImages.filterKeys { it <= userMessageIndex }
+        val kept = cur.messages.take(userMessageIndex) + cur.messages[userMessageIndex].copy(
+            text = clean,
+            hasImage = preservedImage != null || cur.messages[userMessageIndex].hasImage,
+        )
+        _state.update {
+            it.copy(
+                messages = kept,
+                messageImages = keptImgs,
+                errorText = null,
+                thinkingContent = "",
+                answerContent = "",
+            )
+        }
         persistCurrent(context.applicationContext)
-        runStream(context.applicationContext, kept, image = null)
+        runStream(context.applicationContext, kept, image = preservedImage)
     }
 
     fun stopGenerating() {
@@ -173,6 +202,12 @@ object AiChatController {
 
     private fun runStream(ctx: Context, history: List<AiMessage>, image: Bitmap?) {
         activeJob?.cancel()
+        fun pushStep(step: String) {
+            _state.update { cur ->
+                val steps = if (cur.processSteps.lastOrNull() == step) cur.processSteps else cur.processSteps + step
+                cur.copy(statusText = step, processSteps = steps.takeLast(6))
+            }
+        }
         _state.update {
             it.copy(
                 isResponding = true,
@@ -180,17 +215,39 @@ object AiChatController {
                 thinkingContent = "",
                 answerContent = "",
                 statusText = AiRequestPhase.SENDING.label,
+                processSteps = listOf(AiRequestPhase.SENDING.label),
                 errorText = null,
             )
         }
         activeJob = scope.launch {
             var lastUiEmitMs = 0L
             try {
+                // Optional grounded Web Search (Tavily first -> SearXNG fallback)
+                var searchContext: String? = null
+                val latestUserQuery = history.lastOrNull { it.isUser }?.text.orEmpty()
+                if (WebSearchClient.isEnabled(ctx) && latestUserQuery.isNotBlank()) {
+                    val searchRes = WebSearchClient.search(ctx, latestUserQuery) { st ->
+                        pushStep(st)
+                    }
+                    if (searchRes.hits.isNotEmpty()) {
+                        searchContext = WebSearchClient.formatForPrompt(searchRes)
+                        _state.update { it.copy(lastSearchProvider = searchRes.provider) }
+                    } else if (!searchRes.note.isNullOrBlank()) {
+                        pushStep(searchRes.note)
+                    }
+                }
+
                 val res = NvidiaAiClient.streamChat(
                     context = ctx,
                     history = history,
                     image = image,
-                    onPhase = { ph -> _state.update { it.copy(phase = ph, statusText = ph.label) } },
+                    extraSystemContext = searchContext,
+                    onPhase = { ph ->
+                        _state.update { cur ->
+                            val steps = if (cur.processSteps.lastOrNull() == ph.label) cur.processSteps else cur.processSteps + ph.label
+                            cur.copy(phase = ph, statusText = ph.label, processSteps = steps.takeLast(6))
+                        }
+                    },
                     onThinkingDelta = { t ->
                         val now = System.currentTimeMillis()
                         if (now - lastUiEmitMs >= 60L) {
