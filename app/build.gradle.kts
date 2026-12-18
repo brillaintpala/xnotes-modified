@@ -26,8 +26,8 @@ android {
         applicationId = "com.zui.notes"
         minSdk = 26
         targetSdk = 36
-        versionCode = 74
-        versionName = "0.9.13"
+        versionCode = 77
+        versionName = "0.9.16"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }

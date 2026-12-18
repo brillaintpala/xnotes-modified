@@ -120,6 +120,17 @@ fun AiAssistantSheet(
 
     LaunchedEffect(Unit) { AiChatController.init(context) }
     val chatState by AiChatController.state.collectAsState()
+    var liveProcessSteps by remember(chatState.sessionId) { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(chatState.sessionId, chatState.isResponding, chatState.statusText) {
+        if (!chatState.isResponding) {
+            liveProcessSteps = emptyList()
+        } else {
+            val statusStep = chatState.statusText.trim()
+            if (statusStep.isNotEmpty() && liveProcessSteps.lastOrNull() != statusStep) {
+                liveProcessSteps = (liveProcessSteps + statusStep).takeLast(6)
+            }
+        }
+    }
     val apiUsage by NvidiaAiClient.usage.collectAsState()
     val sessions by AiChatStore.sessions.collectAsState()
     var showUsagePanel by remember { mutableStateOf(false) }
@@ -605,20 +616,59 @@ fun AiAssistantSheet(
                         ) {
                             if (chatState.messages.isEmpty() && !chatState.isResponding) {
                                 item {
+                                    // Updated editorial welcome panel and quick model presets from the latest upstream AI UI.
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(vertical = 36.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            .padding(vertical = 18.dp, horizontal = 4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        Icon(XnotesIcons.aiSparkle, contentDescription = null, tint = accent, modifier = Modifier.size(28.dp))
-                                        Text("What can I help with?", color = textColor, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                                         Text(
-                                            "Streams in the background even if you close this panel.",
+                                            text = "NVIDIA NIM · Free models",
+                                            color = accent,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(accent.copy(alpha = 0.12f))
+                                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        )
+                                        Text("Many minds, one thread.", color = textColor, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                                        Text(
+                                            "Pick a model, hand it a photo or cropped note, and read maths set properly in LaTeX. Streams in the background even if you close this panel.",
                                             color = mutedColor,
                                             fontSize = 12.sp,
+                                            lineHeight = 17.sp,
                                         )
+                                        Spacer(Modifier.height(4.dp))
+                                        val presets = listOf(
+                                            Triple("Fast", "meta/llama-3.3-70b-instruct", "Llama 3.3 70B — crisp everyday answers"),
+                                            Triple("Nemotron", "nvidia/nemotron-3-ultra-550b-a55b", "NVIDIA Nemotron — deeper reasoning"),
+                                            Triple("DeepSeek R1", "deepseek-ai/deepseek-r1", "Step-by-step math, physics & logic"),
+                                            Triple("Vision", "meta/llama-4-maverick-17b-128e-instruct", "Solve cropped photos & diagrams"),
+                                        )
+                                        presets.forEach { (name, modelId, description) ->
+                                            val isSelected = selectedTextModel == modelId
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(if (isSelected) accent.copy(alpha = 0.10f) else cardBg)
+                                                    .border(1.dp, if (isSelected) accent else borderColor, RoundedCornerShape(12.dp))
+                                                    .clickable {
+                                                        selectedTextModel = modelId
+                                                        NvidiaAiClient.setModel(context, modelId)
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(name, color = if (isSelected) accent else textColor, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                                    Text(description, color = mutedColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                                if (isSelected) Text("Active", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -793,6 +843,65 @@ fun AiAssistantSheet(
                                         modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
+                                        if (liveProcessSteps.isNotEmpty()) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(cardBg)
+                                                    .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Text("PROCESS", color = mutedColor, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                                    Text(
+                                                        selectedTextModel.substringAfterLast('/'),
+                                                        color = accent,
+                                                        fontSize = 10.5.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                                liveProcessSteps.forEachIndexed { stepIndex, stepText ->
+                                                    val isCurrent = stepIndex == liveProcessSteps.lastIndex
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(16.dp)
+                                                                .clip(CircleShape)
+                                                                .background(if (isCurrent) accent.copy(alpha = 0.18f) else mutedColor.copy(alpha = 0.14f)),
+                                                            contentAlignment = Alignment.Center,
+                                                        ) {
+                                                            Text(
+                                                                if (isCurrent) "●" else "✓",
+                                                                color = if (isCurrent) accent else mutedColor,
+                                                                fontSize = 9.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                            )
+                                                        }
+                                                        Text(
+                                                            stepText,
+                                                            color = if (isCurrent) textColor else mutedColor,
+                                                            fontSize = 11.5.sp,
+                                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f),
+                                                        )
+                                                        if (isCurrent) CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.6.dp, color = accent)
+                                                    }
+                                                }
+                                            }
+                                        }
                                         DeepSeekThinkingBox(
                                             thinkingText = chatState.thinkingContent,
                                             elapsedSeconds = 0,
