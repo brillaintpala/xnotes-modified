@@ -668,7 +668,7 @@ private fun BackstageMain(
         ) {
             when (view) {
                 BackstageView.HOME -> HomePane(editor, calls, createMode, onCreateMode, sidebarOpen, onShowSidebar, link, onOpenRepoImport)
-                BackstageView.ZENITH -> ZenithPane()
+                BackstageView.ZENITH -> ZenithPane(editor)
                 BackstageView.HOURLY_CALENDAR -> HourlyCalendarScreen()
                 BackstageView.PREFERENCES -> PreferencesPane(editor, compact, sidebarOpen, onShowSidebar, onBackToHome, onImportCodeTheme, onImportFont, onBackup)
                 BackstageView.TRASH -> TrashPane(editor, sidebarOpen, onShowSidebar, onOpenPreferences)
@@ -685,7 +685,7 @@ private fun BackstageMain(
 
 /** Zenith's original study system; Hourly Calendar is a separate Backstage destination. */
 @Composable
-private fun ZenithPane() {
+private fun ZenithPane(editor: Editor) {
     val palette = LocalPalette.current
     val revisionRequest = LocalZenithRevisionRequest.current
     val context = LocalContext.current
@@ -707,7 +707,7 @@ private fun ZenithPane() {
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             ZenithTheme {
-                ZenithScreen(database.zenithStateDao(), ownerScope, revisionRequest)
+                ZenithScreen(editor, database.zenithStateDao(), ownerScope, revisionRequest)
             }
         }
     }

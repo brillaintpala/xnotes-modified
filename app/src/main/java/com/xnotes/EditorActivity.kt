@@ -101,6 +101,7 @@ import com.xnotes.R
 import com.xnotes.canvas.StylusButtonLatch
 import com.xnotes.ui.DialogButton
 import com.xnotes.ui.Editor
+import com.xnotes.ui.rememberInAppFilePickerLauncher
 import com.xnotes.ui.Toolbar
 import com.xnotes.ui.ReadingIslands
 import com.xnotes.ui.ToolbarAround
@@ -470,7 +471,7 @@ private fun EditorScreen(
     // dialog at once, with the (possibly large) copy happening at Save under the "Importing PDF…" loader.
     // Many skips naming altogether (each note takes its source file's name) and the explorer imports
     // them one at a time, so the picked list never becomes a list of open PDFs.
-    val importPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+    val importPdfLauncher = rememberInAppFilePickerLauncher(editor, allowMultiple = true) { uris ->
         fun stemOf(u: android.net.Uri) = com.xnotes.core.util.Paths.stem(displayNameOf(resolver, u) ?: "Document")
         when {
             uris.isEmpty() -> Unit
@@ -575,7 +576,8 @@ private fun EditorScreen(
         }
     }
 
-    val insertImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val insertImageLauncher = rememberInAppFilePickerLauncher(editor) { uris ->
+        val uri = uris.firstOrNull()
         val pending = pendingInsert; pendingInsert = null
         if (uri != null && pending != null) {
             runCatching {
@@ -641,20 +643,22 @@ private fun EditorScreen(
 
     // An audio file to attach, for the pane that asked; the editor copies it off the main thread.
     var pendingAudioPane by remember { mutableStateOf<Editor?>(null) }
-    val attachAudioLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val attachAudioLauncher = rememberInAppFilePickerLauncher(editor) { uris ->
         val pane = pendingAudioPane
         pendingAudioPane = null
+        val uri = uris.firstOrNull()
         if (uri != null && pane != null) pane.attachAudio(uri)
     }
 
     // A PDF picked from a page's menu in the side panel; its pages go in right after that page.
-    val insertPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val insertPdfLauncher = rememberInAppFilePickerLauncher(editor) { uris ->
         val pending = pendingPdfInsert; pendingPdfInsert = null
+        val uri = uris.firstOrNull()
         if (uri != null && pending != null) scope.launch { pending.editor.insertPdfAfter(pending.after, uri.toString()) }
     }
 
     // Images picked for the sticker library (multi-select), stored on disk by the editor.
-    val addStickersLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+    val addStickersLauncher = rememberInAppFilePickerLauncher(editor, allowMultiple = true) { uris ->
         uris.forEach { uri ->
             runCatching { resolver.openInputStream(uri)?.use { s -> editor.addSticker(s.readBytes()) } }
                 .onFailure { editor.message = context.getString(R.string.err_read_image) }
@@ -662,7 +666,8 @@ private fun EditorScreen(
     }
 
     // A user Helix code theme (.toml), parsed + stored by the editor.
-    val importCodeThemeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val importCodeThemeLauncher = rememberInAppFilePickerLauncher(editor) { uris ->
+        val uri = uris.firstOrNull()
         if (uri != null) {
             runCatching { resolver.openInputStream(uri)?.use { it.readBytes() } }
                 .getOrNull()
@@ -672,18 +677,19 @@ private fun EditorScreen(
     }
 
     // A user page template (.xtemplate, plain or packaged), checked and stored in the template library.
-    val importTemplateLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) editor.importTemplate(uri)
+    val importTemplateLauncher = rememberInAppFilePickerLauncher(editor) { uris ->
+        uris.firstOrNull()?.let(editor::importTemplate)
     }
 
     // A picture made into a one-image cover or page template, whichever the New note screen asked for.
     var pendingTemplateKind by remember { mutableStateOf(com.xnotes.core.template.TemplateKind.PAGE) }
-    val templateFromImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) editor.templateFromImage(uri, pendingTemplateKind)
+    val templateFromImageLauncher = rememberInAppFilePickerLauncher(editor) { uris ->
+        uris.firstOrNull()?.let { editor.templateFromImage(it, pendingTemplateKind) }
     }
 
     // A user font (.ttf/.otf), stored + registered by the editor.
-    val importFontLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val importFontLauncher = rememberInAppFilePickerLauncher(editor) { uris ->
+        val uri = uris.firstOrNull()
         if (uri != null) {
             runCatching { resolver.openInputStream(uri)?.use { it.readBytes() } }
                 .getOrNull()
@@ -746,8 +752,8 @@ private fun EditorScreen(
         }
     }
     var pendingBackup by remember { mutableStateOf<Editor.SettingsBackup?>(null) }
-    val importSettingsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    val importSettingsLauncher = rememberInAppFilePickerLauncher(editor) { uris ->
+        val uri = uris.firstOrNull() ?: return@rememberInAppFilePickerLauncher
         scope.launch {
             val backup = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { resolver.openInputStream(uri)?.use { editor.readSettingsBackup(it) } }.getOrNull()
@@ -787,11 +793,10 @@ private fun EditorScreen(
     }
 
     // An image picked for the infinite canvas: read the bytes and hand them straight over.
-    val insertCanvasImageLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
+    val insertCanvasImageLauncher = rememberInAppFilePickerLauncher(editor) { uris ->
+        val uri = uris.firstOrNull()
         val pending = pendingCanvasInsert; pendingCanvasInsert = null
-        if (uri == null || pending == null) return@rememberLauncherForActivityResult
+        if (uri == null || pending == null) return@rememberInAppFilePickerLauncher
         scope.launch {
             val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { resolver.openInputStream(uri)?.use { input -> input.readBytes() } }.getOrNull()
@@ -1392,6 +1397,7 @@ private fun EditorScreen(
                     }
                     if (aiSheetOpen) {
                         com.xnotes.ui.AiAssistantSheet(
+                            editor = editor,
                             request = aiRequest,
                             showHistoryInitially = aiHistoryMode,
                             onDismiss = { aiSheetOpen = false },

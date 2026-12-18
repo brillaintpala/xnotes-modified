@@ -47,8 +47,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -184,6 +182,7 @@ internal fun RepoImportPane(
                     onDownloadStarted = { /* stays in web view; top-right pill shows live progress */ },
                 )
                 RepoImportTab.PW -> PWBrowserTab(
+                    editor = editor,
                     onDownloads = { activeTab = RepoImportTab.DOWNLOADS },
                     onFullscreenChanged = {
                         pwFullscreen = it
@@ -678,6 +677,7 @@ private fun PullFromWebTab(
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun PWBrowserTab(
+    editor: Editor,
     onDownloads: () -> Unit,
     onFullscreenChanged: (Boolean) -> Unit,
 ) {
@@ -692,7 +692,7 @@ private fun PWBrowserTab(
     var fullscreen by remember { mutableStateOf(false) }
     var downloadNotice by remember { mutableStateOf<String?>(null) }
     var pendingFileChooser by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+    val filePicker = rememberInAppFilePickerLauncher(editor, allowMultiple = true) { uris ->
         pendingFileChooser?.onReceiveValue(uris.takeIf { it.isNotEmpty() }?.toTypedArray() ?: emptyArray())
         pendingFileChooser = null
     }

@@ -10,8 +10,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import com.xnotes.ui.Editor
+import com.xnotes.ui.rememberInAppFilePickerLauncher
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
@@ -55,6 +55,7 @@ private val zenithSubjects = listOf("Physics", "Chemistry", "Maths", "Other")
 
 @Composable
 internal fun ZenithScreen(
+    editor: Editor,
     dao: ZenithStateDao,
     ownerScope: CoroutineScope,
     revisionRequest: Int = 0,
@@ -161,7 +162,8 @@ internal fun ZenithScreen(
             catch (_: Exception) { status = "Could not export the backup. Choose a writable location and try again." }
         }
     }
-    val importBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+    val importBackup = rememberInAppFilePickerLauncher(editor) { uris ->
+        val uri = uris.firstOrNull()
         if (uri != null) scope.launch {
             try {
                 val imported = withContext(Dispatchers.IO) {

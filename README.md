@@ -56,7 +56,7 @@
 - **Endless themes**: any accent colour, eight styles for each, dual tone and Material You.
 - **Make it yours**: rearrange the toolbar, float it or dock it on any edge, and pick its size.
 - **Split view**: two notes side by side.
-- **A real file explorer**: grid, gallery, list, column and timeline views, with plenty to customise.
+- **A real file explorer**: grid, gallery, list, column and timeline views, with plenty to customise. File opens and imports across notes, AI images, backups, and the hidden web browser use an integrated in-app file browser (adapted from the Apache-2.0 [Findex](https://github.com/aiyu-ayaan/Findex) project) over the File-area tree or app storage.
 - **Hidden study and video tools**: Study Tube embeds YouTube with an AI Study Gate (uses your configured NVIDIA key), live caption translation and optional text-to-speech dubbing; the offline video player opens local/downloaded videos with seek gestures, speed, resize, loop and screen-lock controls. Adapted from [brillaintpala/xnotes-modified](https://github.com/brillaintpala/xnotes-modified) under the MIT License.
 - **Hidden web tabs**: Pull from Web opens Anna’s Archive at `https://annas-archive.is/` in a restricted embedded browser with in-app downloads; the PW tab also browses inside Notepad with fullscreen and in-app downloads.
 - **Your notes, your folders**: notes are saved as files in a folder you choose, not locked away in an app's database, so you stay in full control of them.

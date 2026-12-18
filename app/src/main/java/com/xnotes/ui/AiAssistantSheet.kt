@@ -103,6 +103,7 @@ private enum class AiSheetView { CHAT, HISTORY, SETTINGS }
  */
 @Composable
 fun AiAssistantSheet(
+    editor: Editor,
     request: AiRequest?,
     showHistoryInitially: Boolean = false,
     onDismiss: () -> Unit,
@@ -159,7 +160,8 @@ fun AiAssistantSheet(
 
     val listState = rememberLazyListState()
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val imagePicker = rememberInAppFilePickerLauncher(editor) { uris ->
+        val uri = uris.firstOrNull()
         if (uri != null) scope.launch {
             val image = withContext(Dispatchers.IO) {
                 runCatching {
@@ -937,7 +939,7 @@ fun AiAssistantSheet(
                                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 IconButton(
-                                    onClick = { imagePicker.launch("image/*") },
+                                    onClick = { imagePicker.launch(arrayOf("image/*")) },
                                     enabled = supportsVision,
                                     modifier = Modifier.size(34.dp).alpha(if (supportsVision) 1f else 0.32f),
                                 ) {
