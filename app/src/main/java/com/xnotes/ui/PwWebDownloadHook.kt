@@ -23,39 +23,56 @@ internal fun installPwWebDownloadHook(webView: WebView) {
 
           const heldObjectUrls = new Set();
           const pendingRevocations = new Set();
+          const objectUrlBlobs = new Map();
+          const nativeCreateObjectURL = URL.createObjectURL.bind(URL);
           const nativeRevokeObjectURL = URL.revokeObjectURL.bind(URL);
+          URL.createObjectURL = function(object) {
+            const url = nativeCreateObjectURL(object);
+            if (object instanceof Blob) {
+              objectUrlBlobs.set(url, object);
+              while (objectUrlBlobs.size > 64) objectUrlBlobs.delete(objectUrlBlobs.keys().next().value);
+            }
+            return url;
+          };
           URL.revokeObjectURL = function(url) {
             if (heldObjectUrls.has(url)) {
               pendingRevocations.add(url);
               return;
             }
+            objectUrlBlobs.delete(url);
             nativeRevokeObjectURL(url);
           };
 
           function loadBlob(href) {
             const isBlobUrl = typeof href === 'string' && href.startsWith('blob:');
             if (isBlobUrl) heldObjectUrls.add(href);
-            const fetched = fetch(href).then(function(response) {
-              if (!response.ok) throw new Error('Download request failed: HTTP ' + response.status);
-              return response.blob();
-            }).catch(function(fetchError) {
-              if (!isBlobUrl) throw fetchError;
-              return new Promise(function(resolve, reject) {
-                const xhr = new XMLHttpRequest();
-                xhr.open('GET', href, true);
-                xhr.responseType = 'blob';
-                xhr.onload = function() {
-                  if ((xhr.status >= 200 && xhr.status < 300) || (xhr.status === 0 && xhr.response && xhr.response.size > 0)) resolve(xhr.response);
-                  else reject(new Error('Blob download failed: HTTP ' + xhr.status));
-                };
-                xhr.onerror = function() { reject(fetchError); };
-                xhr.send();
-              });
-            });
+            const directBlob = isBlobUrl ? objectUrlBlobs.get(href) : null;
+            const fetched = directBlob
+              ? Promise.resolve(directBlob)
+              : fetch(href).then(function(response) {
+                  if (!response.ok) throw new Error('Download request failed: HTTP ' + response.status);
+                  return response.blob();
+                }).catch(function(fetchError) {
+                  if (!isBlobUrl) throw fetchError;
+                  return new Promise(function(resolve, reject) {
+                    const xhr = new XMLHttpRequest();
+                    xhr.open('GET', href, true);
+                    xhr.responseType = 'blob';
+                    xhr.onload = function() {
+                      if ((xhr.status >= 200 && xhr.status < 300) || (xhr.status === 0 && xhr.response && xhr.response.size > 0)) resolve(xhr.response);
+                      else reject(new Error('Blob download failed: HTTP ' + xhr.status));
+                    };
+                    xhr.onerror = function() { reject(fetchError); };
+                    xhr.send();
+                  });
+                });
             return fetched.finally(function() {
               if (isBlobUrl) {
                 heldObjectUrls.delete(href);
-                if (pendingRevocations.delete(href)) nativeRevokeObjectURL(href);
+                if (pendingRevocations.delete(href)) {
+                  objectUrlBlobs.delete(href);
+                  nativeRevokeObjectURL(href);
+                }
               }
             });
           }
