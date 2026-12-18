@@ -21,6 +21,45 @@ internal fun installPwWebDownloadHook(webView: WebView) {
             return btoa(binary);
           }
 
+          const heldObjectUrls = new Set();
+          const pendingRevocations = new Set();
+          const nativeRevokeObjectURL = URL.revokeObjectURL.bind(URL);
+          URL.revokeObjectURL = function(url) {
+            if (heldObjectUrls.has(url)) {
+              pendingRevocations.add(url);
+              return;
+            }
+            nativeRevokeObjectURL(url);
+          };
+
+          function loadBlob(href) {
+            const isBlobUrl = typeof href === 'string' && href.startsWith('blob:');
+            if (isBlobUrl) heldObjectUrls.add(href);
+            const fetched = fetch(href).then(function(response) {
+              if (!response.ok) throw new Error('Download request failed: HTTP ' + response.status);
+              return response.blob();
+            }).catch(function(fetchError) {
+              if (!isBlobUrl) throw fetchError;
+              return new Promise(function(resolve, reject) {
+                const xhr = new XMLHttpRequest();
+                xhr.open('GET', href, true);
+                xhr.responseType = 'blob';
+                xhr.onload = function() {
+                  if ((xhr.status >= 200 && xhr.status < 300) || (xhr.status === 0 && xhr.response && xhr.response.size > 0)) resolve(xhr.response);
+                  else reject(new Error('Blob download failed: HTTP ' + xhr.status));
+                };
+                xhr.onerror = function() { reject(fetchError); };
+                xhr.send();
+              });
+            });
+            return fetched.finally(function() {
+              if (isBlobUrl) {
+                heldObjectUrls.delete(href);
+                if (pendingRevocations.delete(href)) nativeRevokeObjectURL(href);
+              }
+            });
+          }
+
           function saveBlob(blob, name, existingId) {
             const id = existingId || api.begin(name || 'pw-download.bin', blob.type || 'application/octet-stream');
             if (!id) return Promise.reject(new Error('Could not create an in-app download'));
@@ -48,14 +87,13 @@ internal fun installPwWebDownloadHook(webView: WebView) {
             if (typeof href === 'string' && /^https?:/i.test(href)) {
               return api.enqueueUrl(href, name || '', mime || '', document.location.href, navigator.userAgent);
             }
-            return fetch(href).then(function(response) {
-              if (!response.ok) throw new Error('Download request failed: HTTP ' + response.status);
-              return response.blob();
-            }).then(function(blob) {
+            const downloadId = existingId || api.begin(name || 'pw-download.bin', mime || 'application/octet-stream');
+            if (!downloadId) return Promise.resolve(false);
+            return loadBlob(href).then(function(blob) {
               if (!blob.type && mime) blob = new Blob([blob], {type: mime});
-              return saveBlob(blob, name || 'pw-download.bin', existingId);
+              return saveBlob(blob, name || 'pw-download.bin', downloadId);
             }).catch(function(error) {
-              if (existingId) api.fail(existingId, String(error));
+              api.fail(downloadId, String(error));
               console.warn('Notepad in-app download failed', error);
               return false;
             });
