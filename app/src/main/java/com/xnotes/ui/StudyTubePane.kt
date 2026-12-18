@@ -91,14 +91,13 @@ private fun isAllowedStudyTubeHost(host: String?): Boolean {
  * intercepts video/shorts clicks before playback so Study Gate can approve educational videos
  * and block distractions, and reads live `.ytp-caption-segment` captions for translation/dubbing.
  */
-private fun buildStudyGateJs(approvedId: String, gateEnabled: Boolean): String {
+private fun buildStudyGateJs(approvedId: String): String {
     val approvedJson = JSONObject.quote(approvedId)
-    val enabledLit = if (gateEnabled) "true" else "false"
     return """
         (() => {
           if (!['m.youtube.com','www.youtube.com'].includes(location.hostname)) return null;
           if (!window.studyGate) {
-            const gate = window.studyGate = { approved: '', pending: null, enabled: $enabledLit };
+            const gate = window.studyGate = { approved: '', pending: null, enabled: true };
             function identify(url) {
               if (url.pathname === '/watch') return url.searchParams.get('v');
               if (/^\/(shorts|live)\//.test(url.pathname)) return url.pathname.split('/')[2];
