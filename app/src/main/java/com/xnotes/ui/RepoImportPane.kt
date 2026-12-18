@@ -191,7 +191,7 @@ internal fun RepoImportPane(
                     },
                 )
                 RepoImportTab.STUDY_TUBE -> StudyTubeTab()
-                RepoImportTab.VIDEO_PLAYER -> NewPipeVideoPlayerTab()
+                RepoImportTab.VIDEO_PLAYER -> NewPipeVideoPlayerTab(editor)
                 RepoImportTab.DOWNLOADS -> DownloadsTab(
                     editor = editor,
                     downloads = downloads,

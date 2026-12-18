@@ -3,7 +3,6 @@ package com.xnotes.ui
 
 import android.app.Activity
 import android.content.Context
-import android.content.Intent
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.PlaybackParams
@@ -13,8 +12,6 @@ import android.provider.OpenableColumns
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.ViewGroup
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -70,7 +67,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.xnotes.ui.theme.LocalPalette
 import com.xnotes.ui.theme.toComposeColor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -92,6 +91,58 @@ private data class LocalVideoItem(
     val title: String,
     val subtitle: String,
 )
+
+private data class VideoBrowserEntry(
+    val documentId: String,
+    val name: String,
+    val isDirectory: Boolean,
+    val size: Long,
+    val mimeType: String?,
+)
+
+private fun listVideoBrowserEntries(context: Context, treeUri: String, folderId: String): List<VideoBrowserEntry> {
+    val tree = Uri.parse(treeUri)
+    val childrenUri = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, folderId)
+    val entries = ArrayList<VideoBrowserEntry>()
+    runCatching {
+        context.contentResolver.query(
+            childrenUri,
+            arrayOf(
+                android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE,
+                android.provider.DocumentsContract.Document.COLUMN_SIZE,
+            ),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameCol = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeCol = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val sizeCol = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_SIZE)
+            while (cursor.moveToNext()) {
+                if (idCol < 0 || nameCol < 0) continue
+                val id = cursor.getString(idCol) ?: continue
+                val name = cursor.getString(nameCol) ?: continue
+                val mime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                val isDirectory = mime == android.provider.DocumentsContract.Document.MIME_TYPE_DIR
+                val isVideo = mime?.startsWith("video/", ignoreCase = true) == true ||
+                    name.substringAfterLast('.', "").lowercase(Locale.ROOT) in VIDEO_EXTENSIONS
+                if (isDirectory || isVideo) {
+                    entries += VideoBrowserEntry(
+                        documentId = id,
+                        name = name,
+                        isDirectory = isDirectory,
+                        size = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol) else 0L,
+                        mimeType = mime,
+                    )
+                }
+            }
+        }
+    }
+    return entries.sortedWith(compareByDescending<VideoBrowserEntry> { it.isDirectory }.thenBy { it.name.lowercase(Locale.ROOT) })
+}
 
 private fun loadRecentVideos(context: Context): List<LocalVideoItem> {
     val raw = context.getSharedPreferences(VIDEO_PREFS, Context.MODE_PRIVATE)
@@ -195,7 +246,7 @@ private fun formatDuration(ms: Long): String {
 }
 
 @Composable
-internal fun NewPipeVideoPlayerTab() {
+internal fun NewPipeVideoPlayerTab(editor: Editor) {
     val context = LocalContext.current
     val palette = LocalPalette.current
     val textColor = palette.text.toComposeColor()
@@ -207,26 +258,26 @@ internal fun NewPipeVideoPlayerTab() {
     var activeVideo by remember { mutableStateOf<LocalVideoItem?>(null) }
     var recentVideos by remember { mutableStateOf(loadRecentVideos(context)) }
     var scannedVideos by remember { mutableStateOf(scanDownloadedVideos(context)) }
+    var showBrowser by remember { mutableStateOf(false) }
+    val treeUri = editor.browseRoot
+    val rootFolderId = remember(treeUri) {
+        treeUri?.let { runCatching { editor.browseRootDocId(it) }.getOrNull() }
+    }
+    var folderStack by remember(treeUri) { mutableStateOf(emptyList<Pair<String, String>>()) }
+    val currentFolderId = folderStack.lastOrNull()?.first ?: rootFolderId
+    var browserEntries by remember { mutableStateOf<List<VideoBrowserEntry>>(emptyList()) }
+    var browserLoading by remember { mutableStateOf(false) }
 
-    val openVideoLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri: Uri? ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
-            }
-            val item = LocalVideoItem(
-                uri = uri,
-                title = queryDisplayName(context, uri),
-                subtitle = "Local video",
-            )
-            saveRecentVideo(context, item)
-            recentVideos = loadRecentVideos(context)
-            activeVideo = item
+    LaunchedEffect(treeUri, currentFolderId, showBrowser) {
+        val tree = treeUri
+        val folder = currentFolderId
+        browserLoading = showBrowser && tree != null && folder != null
+        browserEntries = if (showBrowser && tree != null && folder != null) {
+            withContext(Dispatchers.IO) { listVideoBrowserEntries(context, tree, folder) }
+        } else {
+            emptyList()
         }
+        browserLoading = false
     }
 
     val current = activeVideo
@@ -265,14 +316,14 @@ internal fun NewPipeVideoPlayerTab() {
             }
             Spacer(Modifier.width(8.dp))
             Button(
-                onClick = { openVideoLauncher.launch(arrayOf("video/*")) },
+                onClick = { showBrowser = true },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = accentColor,
                     contentColor = onAccentColor,
                 ),
                 shape = RoundedCornerShape(10.dp),
             ) {
-                Text("Open Video", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text("Browse in app", fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
         }
 
@@ -288,7 +339,116 @@ internal fun NewPipeVideoPlayerTab() {
             }
         }
 
-        if (combined.isEmpty()) {
+        if (showBrowser) {
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = if (folderStack.isEmpty()) "‹ Back" else "‹ Parent folder",
+                        color = accentColor,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable {
+                            if (folderStack.isEmpty()) showBrowser = false
+                            else folderStack = folderStack.dropLast(1)
+                        }.padding(8.dp),
+                    )
+                    Text(
+                        text = folderStack.lastOrNull()?.second ?: "Video files",
+                        color = textColor,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                    )
+                    Text(
+                        text = "Recent",
+                        color = accentColor,
+                        fontSize = 13.sp,
+                        modifier = Modifier.clickable { showBrowser = false }.padding(8.dp),
+                    )
+                }
+
+                if (treeUri == null || rootFolderId == null) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            "Choose a folder in the app's File area first. Its videos will appear here in the built-in browser.",
+                            color = subtleColor,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(24.dp),
+                        )
+                    }
+                } else if (browserLoading) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("Looking for videos…", color = subtleColor)
+                    }
+                } else if (browserEntries.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("No videos or folders in this location.", color = subtleColor)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(browserEntries, key = { it.documentId }) { entry ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(surfaceColor)
+                                    .clickable {
+                                        if (entry.isDirectory) {
+                                            folderStack = folderStack + (entry.documentId to entry.name)
+                                        } else {
+                                            val uri = android.provider.DocumentsContract.buildDocumentUriUsingTree(
+                                                Uri.parse(treeUri), entry.documentId,
+                                            )
+                                            val item = LocalVideoItem(
+                                                uri = uri,
+                                                title = entry.name,
+                                                subtitle = if (entry.size > 0) "${formatFileSize(entry.size)} · In-app browser" else "In-app browser",
+                                            )
+                                            saveRecentVideo(context, item)
+                                            recentVideos = loadRecentVideos(context)
+                                            activeVideo = item
+                                            showBrowser = false
+                                        }
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = if (entry.isDirectory) "📁" else "▶",
+                                    color = accentColor,
+                                    fontSize = 18.sp,
+                                    modifier = Modifier.padding(end = 12.dp),
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = entry.name,
+                                        color = textColor,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = if (entry.isDirectory) "Folder" else if (entry.size > 0) formatFileSize(entry.size) else entry.mimeType ?: "Video",
+                                        color = subtleColor,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (combined.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -308,7 +468,7 @@ internal fun NewPipeVideoPlayerTab() {
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Tap \"Open Video\" to pick any downloaded MP4, MKV, or WebM file from your device.",
+                        text = "Use Browse in app to find videos in the folder selected for the app's File area.",
                         color = subtleColor,
                         fontSize = 13.sp,
                     )
