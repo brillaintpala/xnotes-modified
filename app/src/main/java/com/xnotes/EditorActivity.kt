@@ -228,6 +228,7 @@ class EditorActivity : ComponentActivity() {
                                     importUri = pendingImport,
                                     onImportConsumed = { pendingImport = null },
                                     openZenithRevisionRequest = zenithRevisionRequest,
+                                    onBrowserFullscreenChanged = { embeddedBrowserFullscreen = it },
                                 )
                             }
                             SideEffect { launched = true }
@@ -388,6 +389,7 @@ private fun EditorScreen(
     importUri: Uri? = null,
     onImportConsumed: () -> Unit = {},
     openZenithRevisionRequest: Int = 0,
+    onBrowserFullscreenChanged: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
@@ -1164,7 +1166,7 @@ private fun EditorScreen(
                     pendingTemplateKind = kind
                     templateFromImageLauncher.launch(arrayOf("image/*"))
                 },
-                onBrowserFullscreenChanged = { embeddedBrowserFullscreen = it },
+                onBrowserFullscreenChanged = onBrowserFullscreenChanged,
             )
 
             // TOP LAYER: the open panes (toolbar + canvas each), pushed over backstage. Back acts on
