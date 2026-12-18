@@ -111,6 +111,8 @@ internal fun RepoImportPane(
     editor: Editor,
     onBack: () -> Unit,
     initialTab: RepoImportTab = RepoImportTab.GITHUB,
+    containerVisible: Boolean = true,
+    modifier: Modifier = Modifier,
     onFullscreenChanged: (Boolean) -> Unit = {},
 ) {
     val palette = LocalPalette.current
@@ -131,8 +133,8 @@ internal fun RepoImportPane(
     val accentColor = palette.accent.toComposeColor()
     val onAccentColor = palette.onAccent.toComposeColor()
 
-    Column(Modifier.fillMaxSize()) {
-        if (!pwFullscreen) {
+    Column(modifier.fillMaxSize()) {
+        if (containerVisible && !pwFullscreen) {
             // Top bar with Back, Title, and top-right DownloadStatusPill
             Row(
                 Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
@@ -190,7 +192,7 @@ internal fun RepoImportPane(
             if (pwTabVisited) {
                 PWBrowserTab(
                     editor = editor,
-                    visible = activeTab == RepoImportTab.PW,
+                    visible = containerVisible && activeTab == RepoImportTab.PW,
                     onDownloads = { activeTab = RepoImportTab.DOWNLOADS },
                     onFullscreenChanged = {
                         pwFullscreen = it

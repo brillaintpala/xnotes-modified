@@ -675,12 +675,18 @@ private fun BackstageMain(
                 BackstageView.PREFERENCES -> PreferencesPane(editor, compact, sidebarOpen, onShowSidebar, onBackToHome, onImportCodeTheme, onImportFont, onBackup)
                 BackstageView.TRASH -> TrashPane(editor, sidebarOpen, onShowSidebar, onOpenPreferences)
                 BackstageView.ABOUT -> AboutPane()
-                BackstageView.REPO_IMPORT -> RepoImportPane(
-                    editor,
-                    onBack = onBackToHome,
-                    onFullscreenChanged = onBrowserFullscreenChanged,
-                )
+                BackstageView.REPO_IMPORT -> Unit
             }
+            // Keep the import pane (and its WebView) composed while Home, Zenith, or another
+            // Backstage destination is selected. Hiding the WebView with GONE preserves its page,
+            // cookies, playback, and scroll position instead of destroying and reloading it.
+            RepoImportPane(
+                editor = editor,
+                onBack = onBackToHome,
+                containerVisible = view == BackstageView.REPO_IMPORT,
+                modifier = if (view == BackstageView.REPO_IMPORT) Modifier.fillMaxSize() else Modifier.size(0.dp),
+                onFullscreenChanged = onBrowserFullscreenChanged,
+            )
         }
     }
 }
