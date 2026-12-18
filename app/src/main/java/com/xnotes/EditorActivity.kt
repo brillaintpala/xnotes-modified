@@ -102,6 +102,8 @@ import com.xnotes.canvas.StylusButtonLatch
 import com.xnotes.ui.DialogButton
 import com.xnotes.ui.Editor
 import com.xnotes.ui.rememberInAppFilePickerLauncher
+import com.xnotes.ui.rememberInAppFolderPickerLauncher
+import com.xnotes.ui.rememberInAppSaveFileLauncher
 import com.xnotes.ui.Toolbar
 import com.xnotes.ui.ReadingIslands
 import com.xnotes.ui.ToolbarAround
@@ -441,9 +443,7 @@ private fun EditorScreen(
 
     // Which pane a "Save as" writes: the focused one at the moment the picker opened.
     var savePane by remember { mutableStateOf(editor) }
-    val createLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream"),
-    ) { uri ->
+    val createLauncher = rememberInAppSaveFileLauncher(editor, "application/octet-stream") { uri ->
         uri?.let {
             runCatching { resolver.takePersistableUriPermission(it, rwFlags) }
             val name = displayNameOf(resolver, it)
@@ -454,9 +454,7 @@ private fun EditorScreen(
     }
 
     // "Save as" for a note that is a PDF: the copy is an xnotes PDF too, exported off the main thread.
-    val createPdfLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/pdf"),
-    ) { uri ->
+    val createPdfLauncher = rememberInAppSaveFileLauncher(editor, "application/pdf") { uri ->
         uri?.let {
             runCatching { resolver.takePersistableUriPermission(it, rwFlags) }
             savePane.savePdfAs(it.toString(), displayNameOf(resolver, it)) { ok ->
@@ -486,9 +484,7 @@ private fun EditorScreen(
     // A PDF "Save as" destination. The note is already rendered into [pendingExportTemp]
     // (off-thread, behind the progress dialog), so the picker just chooses where to copy it —
     // shared by the open-note export, the explorer-file export, and side-panel page saves.
-    val savePdfLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/pdf"),
-    ) { uri ->
+    val savePdfLauncher = rememberInAppSaveFileLauncher(editor, "application/pdf") { uri ->
         val temp = pendingExportTemp; pendingExportTemp = null
         if (temp != null) {
             if (uri != null) {
@@ -518,13 +514,11 @@ private fun EditorScreen(
             }?.let { editor.message = it }
         }
     }
-    val exportPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { exportPicked(it) }
-    val exportZipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { exportPicked(it) }
+    val exportPdfLauncher = rememberInAppSaveFileLauncher(editor, "application/pdf") { exportPicked(it) }
+    val exportZipLauncher = rememberInAppSaveFileLauncher(editor, "application/zip") { exportPicked(it) }
 
     // Save a copy of an explorer file (a note or a canvas) elsewhere.
-    val saveCopyLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/octet-stream"),
-    ) { uri ->
+    val saveCopyLauncher = rememberInAppSaveFileLauncher(editor, "application/octet-stream") { uri ->
         val src = pendingSaveCopyUri; pendingSaveCopyUri = null
         if (uri != null && src != null) {
             runCatching { resolver.openOutputStream(uri)?.use { o -> editor.copyFileTo(src, o) } }
@@ -533,9 +527,7 @@ private fun EditorScreen(
     }
 
     // Save a single selected page as a PNG.
-    val savePageImageLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("image/png"),
-    ) { uri ->
+    val savePageImageLauncher = rememberInAppSaveFileLauncher(editor, "image/png") { uri ->
         val pending = pendingExportPages; pendingExportPages = null
         val index = pending?.pages?.firstOrNull()
         if (uri != null && pending != null && index != null) {
@@ -550,17 +542,13 @@ private fun EditorScreen(
     }
 
     // Save several selected pages as individual PNGs into a folder the user picks.
-    val savePagesImagesTreeLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree(),
-    ) { treeUri ->
+    val savePagesImagesTreeLauncher = rememberInAppFolderPickerLauncher(editor) { parentUri ->
         val pending = pendingExportPages; pendingExportPages = null
-        if (treeUri != null && pending != null && pending.pages.isNotEmpty()) {
+        if (parentUri != null && pending != null && pending.pages.isNotEmpty()) {
             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                 val stem = pending.editor.title
                 val saved = runCatching {
-                    val parent = android.provider.DocumentsContract.buildDocumentUriUsingTree(
-                        treeUri, android.provider.DocumentsContract.getTreeDocumentId(treeUri),
-                    )
+                    val parent = parentUri
                     var n = 0
                     for (index in pending.pages) {
                         val png = pending.editor.pageImagePng(index) ?: continue
@@ -627,7 +615,7 @@ private fun EditorScreen(
 
     // A recording saved out of the note: its file copied as it is, off the main thread.
     var pendingSaveAudio by remember { mutableStateOf<Pair<Editor, com.xnotes.core.model.AudioItem>?>(null) }
-    val saveAudioLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+    val saveAudioLauncher = rememberInAppSaveFileLauncher(editor, "application/octet-stream") { uri ->
         val pending = pendingSaveAudio
         pendingSaveAudio = null
         if (uri == null || pending == null) return@rememberLauncherForActivityResult
@@ -742,7 +730,7 @@ private fun EditorScreen(
     }
 
     // A settings backup written where the user picks, or read and held for the go-ahead to apply it.
-    val exportSettingsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+    val exportSettingsLauncher = rememberInAppSaveFileLauncher(editor, "application/zip") { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -1052,7 +1040,7 @@ private fun EditorScreen(
         if (pages.isEmpty()) return
         pendingExportPages = PendingPages(from, pages)
         if (pages.size == 1) savePageImageLauncher.launch("%s-p%02d.png".format(from.title, pages[0] + 1))
-        else savePagesImagesTreeLauncher.launch(null)
+        else savePagesImagesTreeLauncher.launch()
     }
 
     // Every shortcut acts on the focused pane, so the same KeyActions serve both of them.

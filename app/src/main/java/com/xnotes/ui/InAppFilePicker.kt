@@ -27,6 +27,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -118,6 +120,64 @@ internal class InAppFilePickerLauncher internal constructor(
     fun launch(mimeTypes: Array<String>) = launchRequest(mimeTypes)
 }
 
+internal class InAppSaveFileLauncher internal constructor(
+    private val launchRequest: (String) -> Unit,
+) {
+    fun launch(fileName: String) = launchRequest(fileName)
+}
+
+internal class InAppFolderPickerLauncher internal constructor(
+    private val launchRequest: () -> Unit,
+) {
+    fun launch() = launchRequest()
+}
+
+@Composable
+internal fun rememberInAppFolderPickerLauncher(
+    editor: Editor,
+    onResult: (Uri?) -> Unit,
+): InAppFolderPickerLauncher {
+    var visible by remember { mutableStateOf(false) }
+    val latestResult by rememberUpdatedState(onResult)
+    if (visible) {
+        InAppFilePickerDialog(
+            editor = editor,
+            acceptedTypes = emptyList(),
+            allowMultiple = false,
+            chooseFolder = true,
+            onDismiss = { visible = false },
+            onSelected = { uris -> visible = false; latestResult(uris.firstOrNull()) },
+        )
+    }
+    return remember { InAppFolderPickerLauncher { visible = true } }
+}
+
+@Composable
+internal fun rememberInAppSaveFileLauncher(
+    editor: Editor,
+    mimeType: String,
+    onResult: (Uri?) -> Unit,
+): InAppSaveFileLauncher {
+    var visible by remember { mutableStateOf(false) }
+    var fileName by remember { mutableStateOf("") }
+    val latestResult by rememberUpdatedState(onResult)
+    if (visible) {
+        InAppFilePickerDialog(
+            editor = editor,
+            acceptedTypes = listOf("*/*"),
+            allowMultiple = false,
+            saveMimeType = mimeType,
+            initialFileName = fileName,
+            onDismiss = { visible = false },
+            onSelected = { uris ->
+                visible = false
+                latestResult(uris.firstOrNull())
+            },
+        )
+    }
+    return remember { InAppSaveFileLauncher { name -> fileName = name; visible = true } }
+}
+
 @Composable
 internal fun rememberInAppFilePickerLauncher(
     editor: Editor,
@@ -152,6 +212,9 @@ private fun InAppFilePickerDialog(
     editor: Editor,
     acceptedTypes: List<String>,
     allowMultiple: Boolean,
+    saveMimeType: String? = null,
+    chooseFolder: Boolean = false,
+    initialFileName: String = "",
     onDismiss: () -> Unit,
     onSelected: (List<Uri>) -> Unit,
 ) {
@@ -161,6 +224,7 @@ private fun InAppFilePickerDialog(
     val muted = palette.textDim.toComposeColor()
     val accent = palette.accent.toComposeColor()
     val surface = palette.surface.toComposeColor()
+    val scope = rememberCoroutineScope()
     val treeUri = editor.browseRoot
     val rootId = remember(treeUri) { treeUri?.let { runCatching { editor.browseRootDocId(it) }.getOrNull() } }
     var folderStack by remember(treeUri) { mutableStateOf(emptyList<Pair<String, String>>()) }
@@ -168,8 +232,10 @@ private fun InAppFilePickerDialog(
     var entries by remember { mutableStateOf<List<PickerEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Map<String, Uri>>(emptyMap()) }
+    var fileName by remember { mutableStateOf(initialFileName) }
+    var saveError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(treeUri, folderId, acceptedTypes) {
+    LaunchedEffect(treeUri, folderId, acceptedTypes, chooseFolder, saveMimeType) {
         val tree = treeUri
         val parent = folderId
         if (tree == null || parent == null) {
@@ -177,7 +243,10 @@ private fun InAppFilePickerDialog(
             loading = false
         } else {
             loading = true
-            entries = withContext(Dispatchers.IO) { listPickerEntries(context, tree, parent, acceptedTypes) }
+            entries = withContext(Dispatchers.IO) {
+                listPickerEntries(context, tree, parent, if (saveMimeType != null) emptyList() else acceptedTypes)
+                    .filter { (saveMimeType == null && !chooseFolder) || it.isFolder }
+            }
             loading = false
         }
     }
@@ -186,7 +255,7 @@ private fun InAppFilePickerDialog(
         onDismissRequest = onDismiss,
         title = {
             Column {
-                Text("Choose a file", color = text, fontWeight = FontWeight.SemiBold)
+                Text(when { chooseFolder -> "Choose a folder"; saveMimeType != null -> "Save a file"; else -> "Choose a file" }, color = text, fontWeight = FontWeight.SemiBold)
                 Text(
                     folderStack.lastOrNull()?.second ?: "App File Browser",
                     color = muted,
@@ -211,6 +280,18 @@ private fun InAppFilePickerDialog(
                     }
                 }
 
+                if (saveMimeType != null && treeUri != null && rootId != null) {
+                    OutlinedTextField(
+                        value = fileName,
+                        onValueChange = { fileName = it; saveError = null },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("File name") },
+                        singleLine = true,
+                    )
+                    saveError?.let { Text(it, color = palette.danger.toComposeColor(), fontSize = 12.sp) }
+                    Spacer(Modifier.height(8.dp))
+                }
+
                 when {
                     treeUri == null || rootId == null -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -228,7 +309,7 @@ private fun InAppFilePickerDialog(
                         CircularProgressIndicator(color = accent, modifier = Modifier.size(28.dp))
                     }
                     entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("No matching files in this folder.", color = muted, fontSize = 13.sp)
+                        Text(when { chooseFolder -> "This folder is empty."; saveMimeType == null -> "No matching files in this folder."; else -> "This folder is empty. Enter a name to save here." }, color = muted, fontSize = 13.sp)
                     }
                     else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         items(entries, key = { it.id }) { entry ->
@@ -278,8 +359,40 @@ private fun InAppFilePickerDialog(
             }
         },
         confirmButton = {
-            if (allowMultiple) {
-                Button(
+            when {
+                chooseFolder -> Button(
+                    onClick = {
+                        if (treeUri != null && folderId != null) {
+                            onSelected(listOf(DocumentsContract.buildDocumentUriUsingTree(Uri.parse(treeUri), folderId)))
+                        }
+                    },
+                    enabled = treeUri != null && folderId != null && !loading,
+                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                ) { Text("Choose this folder") }
+                saveMimeType != null -> Button(
+                    onClick = {
+                        val safeName = fileName.trim()
+                        if (safeName.isBlank() || safeName == "." || safeName == ".." || safeName.contains('/') || safeName.contains('\\')) {
+                            saveError = "Enter a valid file name."
+                        } else if (treeUri == null || folderId == null) {
+                            saveError = "Choose an available folder first."
+                        } else {
+                            scope.launch {
+                                val created = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val parent = DocumentsContract.buildDocumentUriUsingTree(Uri.parse(treeUri), folderId)
+                                        DocumentsContract.createDocument(context.contentResolver, parent, saveMimeType, safeName)
+                                    }.getOrNull()
+                                }
+                                if (created == null) saveError = "Could not create the file in this folder."
+                                else onSelected(listOf(created))
+                            }
+                        }
+                    },
+                    enabled = !loading && treeUri != null && folderId != null,
+                    colors = ButtonDefaults.buttonColors(containerColor = accent),
+                ) { Text("Save") }
+                allowMultiple -> Button(
                     onClick = { onSelected(selected.values.toList()) },
                     enabled = selected.isNotEmpty(),
                     colors = ButtonDefaults.buttonColors(containerColor = accent),

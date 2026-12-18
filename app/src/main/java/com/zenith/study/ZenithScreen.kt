@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import com.xnotes.ui.Editor
 import com.xnotes.ui.rememberInAppFilePickerLauncher
+import com.xnotes.ui.rememberInAppSaveFileLauncher
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
@@ -149,7 +150,7 @@ internal fun ZenithScreen(
         }
     }
 
-    val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
+    val exportBackup = rememberInAppSaveFileLauncher(editor, "application/json") { uri: Uri? ->
         val snapshot = data
         if (uri != null && snapshot != null) scope.launch {
             try {
