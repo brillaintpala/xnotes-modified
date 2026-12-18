@@ -1079,7 +1079,8 @@ private fun ExplorerSection(
                 Text(stringResource(R.string.choose_folder_hint), color = palette.textDim.toComposeColor(), fontSize = 14.sp, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(16.dp))
                 Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    PrimaryButton(XnotesIcons.folder, stringResource(R.string.use_app_storage), Modifier.fillMaxHeight()) { calls.pickRoot() }
+                    PrimaryButton(XnotesIcons.folder, stringResource(R.string.choose_folder), Modifier.fillMaxHeight(), calls.pickRoot)
+                    PrimaryButton(XnotesIcons.database, stringResource(R.string.use_app_storage), Modifier.fillMaxHeight()) { editor.useInternalStorage() }
                 }
                 Spacer(Modifier.weight(1f))
             }
@@ -1919,7 +1920,7 @@ private fun ExplorerSection(
                                 MenuItem(pluralStringResource(R.plurals.paste_items_here, clip.entries.size, clip.entries.size), XnotesIcons.paste, onClick = { moreOpen = false; paste(clip) })
                             }
                             MenuItem(stringResource(R.string.select_all), XnotesIcons.selectAll, onClick = { moreOpen = false; selection.clear(); selection.addAll(arranged.orEmpty()) })
-                            MenuItem(stringResource(R.string.change_folder), XnotesIcons.folder, onClick = { moreOpen = false; calls.pickRoot() })
+                            MenuItem(stringResource(R.string.use_app_storage), XnotesIcons.folder, onClick = { moreOpen = false; calls.pickRoot() })
                             MenuItem(stringResource(R.string.forget_folder), XnotesIcons.close, onClick = { moreOpen = false; editor.clearBrowseRoot() })
                         }
                     }

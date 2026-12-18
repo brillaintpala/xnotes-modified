@@ -453,6 +453,24 @@ private fun EditorScreen(
         }
     }
 
+    // The one-time system folder grant is only for first access to an external SAF tree. Persist a
+    // separate flag so Forget Folder cannot make later browsing launch Android's picker again.
+    val folderGrantPrefs = remember(context) { context.getSharedPreferences("in_app_file_browser", Context.MODE_PRIVATE) }
+    var externalFolderGrantUsed by remember(folderGrantPrefs) {
+        mutableStateOf(
+            folderGrantPrefs.getBoolean("external_folder_grant_used", false) ||
+                resolver.persistedUriPermissions.any { it.isReadPermission || it.isWritePermission },
+        )
+    }
+    val initialFolderGrantLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri?.let {
+            runCatching { resolver.takePersistableUriPermission(it, rwFlags) }
+            folderGrantPrefs.edit().putBoolean("external_folder_grant_used", true).apply()
+            externalFolderGrantUsed = true
+            editor.updateBrowseRoot(it.toString())
+        }
+    }
+
     // "Save as" for a note that is a PDF: the copy is an xnotes PDF too, exported off the main thread.
     val createPdfLauncher = rememberInAppSaveFileLauncher(editor, "application/pdf") { uri ->
         uri?.let {
@@ -1116,7 +1134,10 @@ private fun EditorScreen(
                 onBackup = backup,
                 onImportPdf = { importPdfLauncher.launch(arrayOf("application/pdf")) },
                 onOpenFile = { uri -> openTreeFile(uri) },
-                onPickRoot = { editor.useInternalStorage() },
+                onPickRoot = {
+                    if (editor.browseRoot == null && !externalFolderGrantUsed) initialFolderGrantLauncher.launch(null)
+                    else editor.useInternalStorage()
+                },
                 // A PDF is shared as the file it is; only a note or a canvas has a second form to offer.
                 onShareFile = { uri ->
                     if (kindOf(uri) == com.xnotes.core.util.DocumentKind.PDF) {
