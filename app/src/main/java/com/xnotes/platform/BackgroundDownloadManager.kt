@@ -240,6 +240,25 @@ object BackgroundDownloadManager {
         return id
     }
 
+    fun recordFailure(context: Context, fileName: String, reason: String): String {
+        val app = context.applicationContext
+        initialize(app)
+        val id = UUID.randomUUID().toString()
+        _items.update {
+            listOf(
+                DownloadItem(
+                    id = id,
+                    fileName = sanitizeFileName(fileName),
+                    url = "blob:pw-unavailable",
+                    status = DownloadStatus.FAILED,
+                    error = reason,
+                ),
+            ) + it
+        }
+        persistItems()
+        return id
+    }
+
     /** Start a streamed WebView blob download without passing it through another app or holding it all in memory. */
     fun beginBlobDownload(
         context: Context,

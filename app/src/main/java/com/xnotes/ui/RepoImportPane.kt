@@ -709,7 +709,14 @@ private class PwBlobDownloadBridge(
     }
 
     @android.webkit.JavascriptInterface
-    fun enqueueUrl(url: String?, fileName: String?, mimeType: String?, referer: String?, userAgent: String?): String {
+    fun enqueueUrl(
+        url: String?,
+        fileName: String?,
+        mimeType: String?,
+        referer: String?,
+        userAgent: String?,
+        headersJson: String?,
+    ): String {
         val target = url?.takeIf { runCatching { Uri.parse(it).scheme?.lowercase() in setOf("http", "https") }.getOrDefault(false) }
             ?: return ""
         val headers = buildMap {
@@ -717,6 +724,18 @@ private class PwBlobDownloadBridge(
                 put("Referer", referer)
                 runCatching { Uri.parse(referer).let { "${it.scheme}://${it.host}" } }
                     .getOrNull()?.takeIf { it != "null://null" }?.let { put("Origin", it) }
+            }
+            val extra = runCatching { org.json.JSONObject(headersJson ?: "{}") }.getOrNull()
+            if (extra != null) {
+                val forbidden = setOf("cookie", "host", "content-length", "connection", "accept-encoding", "user-agent", "origin", "referer")
+                val keys = extra.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val value = extra.optString(key)
+                    if (key.matches(Regex("[A-Za-z0-9-]+")) && key.lowercase() !in forbidden && value.isNotBlank()) {
+                        put(key, value)
+                    }
+                }
             }
         }
         val name = fileName?.takeIf { it.isNotBlank() } ?: URLUtil.guessFileName(target, null, mimeType)
@@ -732,6 +751,15 @@ private class PwBlobDownloadBridge(
         )
         mainHandler.post { onSaved("Queued $name; progress is in Downloads") }
         return id
+    }
+
+    @android.webkit.JavascriptInterface
+    fun recordFailure(fileName: String?, reason: String?) {
+        BackgroundDownloadManager.recordFailure(
+            appContext,
+            fileName ?: "PW download",
+            reason ?: "PW download handler did not initialize",
+        )
     }
 
     @android.webkit.JavascriptInterface
@@ -863,9 +891,32 @@ private fun PWBrowserTab(
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                     val uri = request?.url ?: return false
-                                    // Keep navigation inside Notepad for normal web pages, but never
-                                    // hand javascript:, file:, or arbitrary intent: URLs to a WebView.
-                                    return uri.scheme?.lowercase() !in setOf("http", "https")
+                                    val url = uri.toString()
+                                    val scheme = uri.scheme?.lowercase()
+                                    if (scheme in setOf("http", "https") && looksLikeDownloadUrl(url)) {
+                                        val referer = view?.url
+                                        val headers = buildMap {
+                                            if (!referer.isNullOrBlank()) {
+                                                put("Referer", referer)
+                                                runCatching { Uri.parse(referer).let { "${it.scheme}://${it.host}" } }
+                                                    .getOrNull()?.takeIf { it != "null://null" }?.let { put("Origin", it) }
+                                            }
+                                        }
+                                        BackgroundDownloadManager.enqueueUrl(
+                                            context = context,
+                                            url = url,
+                                            suggestedFileName = URLUtil.guessFileName(url, null, "application/pdf"),
+                                            headers = headers,
+                                            cookies = CookieManager.getInstance().getCookie(url),
+                                            userAgent = view?.settings?.userAgentString,
+                                            mimeType = "application/pdf",
+                                            destinationTreeUri = editor.browseRoot,
+                                        )
+                                        downloadNotice = "Downloading ${URLUtil.guessFileName(url, null, "application/pdf")}. Progress is in Downloads."
+                                        return true
+                                    }
+                                    // Keep ordinary pages in Notepad, but never hand unsafe schemes to WebView.
+                                    return scheme !in setOf("http", "https")
                                 }
 
                                 override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
@@ -950,20 +1001,14 @@ private fun PWBrowserTab(
                                 val scheme = runCatching { Uri.parse(url).scheme?.lowercase() }.getOrNull()
                                 val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
                                 if (scheme == "blob" || scheme == "data") {
-                                    val contentType = mimeType ?: "application/octet-stream"
-                                    val id = BackgroundDownloadManager.beginBlobDownload(
-                                        context = context,
-                                        suggestedFileName = fileName,
-                                        mimeType = contentType,
-                                        destinationTreeUri = editor.browseRoot,
-                                    )
                                     val page = browser
-                                    if (id.isBlank() || page == null) {
-                                        if (id.isNotBlank()) BackgroundDownloadManager.failBlobDownload(id, "PW page is no longer available")
-                                        downloadNotice = "Could not start $fileName. Open Downloads for details."
+                                    val contentType = mimeType ?: "application/octet-stream"
+                                    if (page == null) {
+                                        BackgroundDownloadManager.recordFailure(context, fileName, "PW page is no longer available")
+                                        downloadNotice = "Could not start $fileName. See Downloads for details."
                                     } else {
-                                        startPwBlobDownload(page, url, fileName, contentType, id)
-                                        downloadNotice = "Downloading $fileName. Progress is in Downloads."
+                                        startPwBlobDownload(page, url, fileName, contentType)
+                                        downloadNotice = "Starting $fileName in Downloads…"
                                     }
                                     return@setDownloadListener
                                 }
