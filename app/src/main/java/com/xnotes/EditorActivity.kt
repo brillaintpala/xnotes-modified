@@ -1037,7 +1037,7 @@ private fun EditorScreen(
             onReady = { temp -> pendingExportTemp = temp; savePdfLauncher.launch("${from.title}.pdf") })
     }
 
-    // One page -> a single PNG (CreateDocument); several -> a folder the user picks (one PNG per page).
+    // One page -> a single PNG in the in-app save browser; several -> a folder in the in-app folder browser.
     fun savePagesAsImages(from: Editor, pages: List<Int>) {
         if (pages.isEmpty()) return
         pendingExportPages = PendingPages(from, pages)

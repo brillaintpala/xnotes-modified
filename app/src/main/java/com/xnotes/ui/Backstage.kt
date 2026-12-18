@@ -248,11 +248,15 @@ fun Backstage(
         browserFullscreen = full
         onBrowserFullscreenChanged(full)
     }
-    // A folder is required to import into; without one, send the user to pick a folder first.
+    // When there is no folder yet, default imports to the app's own storage instead of opening
+    // Android's external-folder grant UI. The in-app browser can then select the PDF immediately.
     val calls = ExplorerCalls(
         openFile = onOpenFile,
         pickRoot = onPickRoot,
-        importPdf = { if (editor.browseRoot != null) onImportPdf() else onPickRoot() },
+        importPdf = {
+            if (editor.browseRoot == null) editor.useInternalStorage()
+            onImportPdf()
+        },
         shareFile = onShareFile,
         shareFiles = onShareFiles,
         saveCopyFile = onSaveCopyFile,
