@@ -326,20 +326,16 @@ internal fun StudyTubeTab() {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Study Gate toggle pill
+            // Study Gate always-active badge (cannot be turned off)
             Text(
-                text = if (gateEnabled) "Gate: ON" else "Gate: OFF",
-                color = if (gateEnabled) accentColor else dimColor,
+                text = "Gate: Active",
+                color = accentColor,
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .background(if (gateEnabled) accentColor.copy(alpha = 0.14f) else cardBg)
-                    .border(1.dp, if (gateEnabled) accentColor else borderColor, RoundedCornerShape(8.dp))
-                    .clickable {
-                        gateEnabled = !gateEnabled
-                        statusMsg = if (gateEnabled) "Study Gate ON" else "Study Gate OFF"
-                    }
+                    .background(accentColor.copy(alpha = 0.14f))
+                    .border(1.dp, accentColor, RoundedCornerShape(8.dp))
                     .padding(horizontal = 9.dp, vertical = 5.dp),
             )
 
