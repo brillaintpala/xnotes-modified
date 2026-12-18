@@ -70,7 +70,7 @@ import com.xnotes.ui.theme.LocalPalette
 import com.xnotes.ui.theme.toComposeColor
 import kotlinx.coroutines.launch
 
-internal enum class RepoImportTab { GITHUB, WEB, DOWNLOADS }
+internal enum class RepoImportTab { GITHUB, WEB, STUDY_TUBE, DOWNLOADS }
 
 private const val ANNAS_ARCHIVE_URL = "https://annas-archive.is/"
 private val ALLOWED_BROWSE_HOSTS = listOf("annas-archive.is")
@@ -145,6 +145,9 @@ internal fun RepoImportPane(
             TabChip("Pull from Web", activeTab == RepoImportTab.WEB, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
                 activeTab = RepoImportTab.WEB
             }
+            TabChip("Study Tube", activeTab == RepoImportTab.STUDY_TUBE, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
+                activeTab = RepoImportTab.STUDY_TUBE
+            }
             TabChip(dlLabel, activeTab == RepoImportTab.DOWNLOADS, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
                 activeTab = RepoImportTab.DOWNLOADS
             }
@@ -160,6 +163,7 @@ internal fun RepoImportPane(
                 RepoImportTab.WEB -> PullFromWebTab(
                     onDownloadStarted = { /* stays in web view; top-right pill shows live progress */ },
                 )
+                RepoImportTab.STUDY_TUBE -> StudyTubeTab()
                 RepoImportTab.DOWNLOADS -> DownloadsTab(
                     editor = editor,
                     downloads = downloads,
