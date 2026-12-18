@@ -687,14 +687,6 @@ private fun EditorScreen(
         }
     }
 
-    // Grant a folder for the in-app explorer (a one-time system folder picker).
-    val pickRootLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        uri?.let {
-            runCatching { resolver.takePersistableUriPermission(it, rwFlags) }
-            editor.updateBrowseRoot(it.toString())
-        }
-    }
-
     /** Open the "Save as" picker for [target], remembering which pane its result belongs to. */
     fun launchSaveAs(target: Editor) {
         savePane = target
@@ -1124,7 +1116,7 @@ private fun EditorScreen(
                 onBackup = backup,
                 onImportPdf = { importPdfLauncher.launch(arrayOf("application/pdf")) },
                 onOpenFile = { uri -> openTreeFile(uri) },
-                onPickRoot = { pickRootLauncher.launch(null) },
+                onPickRoot = { editor.useInternalStorage() },
                 // A PDF is shared as the file it is; only a note or a canvas has a second form to offer.
                 onShareFile = { uri ->
                     if (kindOf(uri) == com.xnotes.core.util.DocumentKind.PDF) {
