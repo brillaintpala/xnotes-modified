@@ -89,7 +89,7 @@ jobs:
           gh release create "$TAG" Notepad-All-Versions-com.zui.notes.apk \
             --target "${{ github.sha }}" \
             --title "Notepad All Versions + NewPipe Video Player (com.zui.notes) v0.9.13" \
-            --notes "Universal **All-Versions** release APK (\`com.zui.notes\`) supporting all Android ABIs (\`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`, \`x86\`, Android 8.0–16):
+            --notes "Universal **All-Versions** release APK (\`com.zui.notes\`) supporting all PDFium-compatible Android ABIs (\`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`, Android 8.0–16):
           - **Native NewPipe-style Offline Video Player** in the 3-tap secret menu (**Video Player** tab): double-tap \`-10s\`/\`+10s\` seek, swipe left for brightness, swipe right for volume, playback speed (\`0.5x\`–\`2.0x\`), Fit/Fill/Zoom resize, Loop, Screen Lock, and local downloaded video picker
           - **Study Tube** with AI Study Gate, live caption translation, and TTS dubbing
           - **NVIDIA AI Assistant**, offline KaTeX v0.19.1, PDF Importer, and split-screen \`+\` picker"

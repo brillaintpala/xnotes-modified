@@ -30,7 +30,7 @@ android {
         val allAbis = project.findProperty("allAbis")?.toString()?.toBoolean() == true
         ndk {
             abiFilters += if (allAbis) {
-                listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+                listOf("arm64-v8a", "armeabi-v7a", "x86_64")
             } else {
                 listOf("arm64-v8a", "armeabi-v7a")
             }
