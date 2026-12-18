@@ -112,9 +112,11 @@ internal fun RepoImportPane(
     onFullscreenChanged: (Boolean) -> Unit = {},
 ) {
     val palette = LocalPalette.current
+    val context = LocalContext.current
     var activeTab by rememberSaveable(initialTab) { mutableStateOf(initialTab) }
     var pwTabVisited by rememberSaveable(initialTab) { mutableStateOf(initialTab == RepoImportTab.PW) }
     var pwFullscreen by remember { mutableStateOf(false) }
+    LaunchedEffect(context) { BackgroundDownloadManager.initialize(context) }
     val downloads by BackgroundDownloadManager.items.collectAsState()
 
     val textColor = palette.text.toComposeColor()
@@ -684,6 +686,7 @@ private fun PullFromWebTab(
 
 private class PwBlobDownloadBridge(
     context: android.content.Context,
+    private val destinationTreeUri: String?,
     private val onSaved: (String) -> Unit,
 ) {
     private val appContext = context.applicationContext
@@ -693,8 +696,34 @@ private class PwBlobDownloadBridge(
     @android.webkit.JavascriptInterface
     fun begin(fileName: String?, mimeType: String?): String {
         val name = fileName?.takeIf { it.isNotBlank() } ?: "pw-download.bin"
-        val id = BackgroundDownloadManager.beginBlobDownload(appContext, name, mimeType)
+        val id = BackgroundDownloadManager.beginBlobDownload(appContext, name, mimeType, destinationTreeUri)
         if (id.isNotBlank()) names[id] = name
+        return id
+    }
+
+    @android.webkit.JavascriptInterface
+    fun enqueueUrl(url: String?, fileName: String?, mimeType: String?, referer: String?, userAgent: String?): String {
+        val target = url?.takeIf { runCatching { Uri.parse(it).scheme?.lowercase() in setOf("http", "https") }.getOrDefault(false) }
+            ?: return ""
+        val headers = buildMap {
+            if (!referer.isNullOrBlank()) {
+                put("Referer", referer)
+                runCatching { Uri.parse(referer).let { "${it.scheme}://${it.host}" } }
+                    .getOrNull()?.takeIf { it != "null://null" }?.let { put("Origin", it) }
+            }
+        }
+        val name = fileName?.takeIf { it.isNotBlank() } ?: URLUtil.guessFileName(target, null, mimeType)
+        val id = BackgroundDownloadManager.enqueueUrl(
+            context = appContext,
+            url = target,
+            suggestedFileName = name,
+            headers = headers,
+            cookies = CookieManager.getInstance().getCookie(target),
+            userAgent = userAgent,
+            mimeType = mimeType,
+            destinationTreeUri = destinationTreeUri,
+        )
+        mainHandler.post { onSaved("Queued $name; progress is in Downloads") }
         return id
     }
 
@@ -706,7 +735,7 @@ private class PwBlobDownloadBridge(
     fun finish(id: String): Boolean {
         val ok = BackgroundDownloadManager.finishBlobDownload(id)
         val name = names.remove(id) ?: "download"
-        if (ok) mainHandler.post { onSaved(name) }
+        if (ok) mainHandler.post { onSaved("Saved $name to Downloads") }
         return ok
     }
 
@@ -817,8 +846,8 @@ private fun PWBrowserTab(
                             settings.setSupportMultipleWindows(true)
                             settings.allowFileAccess = false
                             settings.allowContentAccess = true
-                            addJavascriptInterface(PwBlobDownloadBridge(ctx) { fileName ->
-                                downloadNotice = "Saved $fileName to in-app Downloads"
+                            addJavascriptInterface(PwBlobDownloadBridge(ctx, editor.browseRoot) { message ->
+                                downloadNotice = message
                             }, PW_DOWNLOAD_BRIDGE_NAME)
                             settings.mediaPlaybackRequiresUserGesture = false
                             if (android.os.Build.VERSION.SDK_INT >= 26) settings.safeBrowsingEnabled = true
@@ -939,8 +968,9 @@ private fun PWBrowserTab(
                                     cookies = CookieManager.getInstance().getCookie(url),
                                     userAgent = userAgent,
                                     mimeType = mimeType,
+                                    destinationTreeUri = editor.browseRoot,
                                 )
-                                downloadNotice = "Saved to in-app Downloads: $fileName. Open Downloads to import it into Notepad."
+                                downloadNotice = "Downloading $fileName. Progress is in Downloads."
                             }
                             val resumeUrl = currentPageUrl?.takeIf {
                                 Uri.parse(it).scheme?.lowercase() in setOf("http", "https")
@@ -1017,7 +1047,9 @@ private fun DownloadsTab(
     var renamingItem by remember { mutableStateOf<DownloadItem?>(null) }
     var renameText by remember { mutableStateOf("") }
 
-    val doneItems = downloads.filter { it.status == DownloadStatus.DONE && it.file?.exists() == true }
+    val doneItems = downloads.filter {
+        it.status == DownloadStatus.DONE && (it.file?.exists() == true || !it.savedUri.isNullOrBlank())
+    }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         if (doneItems.isNotEmpty()) {
@@ -1029,9 +1061,11 @@ private fun DownloadsTab(
                     onClick = {
                         if (editor.browseRoot == null) editor.useInternalStorage()
                         val imports = doneItems.mapNotNull { item ->
-                            val f = item.file ?: return@mapNotNull null
+                            val source = item.file?.takeIf { it.exists() }?.let { Uri.fromFile(it) }
+                                ?: item.savedUri?.let { Uri.parse(it) }
+                                ?: return@mapNotNull null
                             BackgroundDownloadManager.markImported(item.id)
-                            PendingImport(f.nameWithoutExtension, Uri.fromFile(f).toString())
+                            PendingImport(item.fileName.substringBeforeLast('.', item.fileName), source.toString())
                         }
                         if (imports.isNotEmpty()) {
                             editor.requestImports(imports)
@@ -1088,7 +1122,12 @@ private fun DownloadsTab(
                                         val pct = item.progress?.let { "${(it * 100).toInt()}%" } ?: ""
                                         "Downloading $pct (${formatBytes(item.bytesDownloaded)})"
                                     }
-                                    DownloadStatus.DONE -> if (item.imported) "Done · Imported (${formatBytes(item.bytesDownloaded)})" else "Done (${formatBytes(item.bytesDownloaded)})"
+                                    DownloadStatus.DONE -> when {
+                                        item.imported && item.savedUri != null -> "Done · Imported · Saved to selected folder (${formatBytes(item.bytesDownloaded)})"
+                                        item.imported -> "Done · Imported (${formatBytes(item.bytesDownloaded)})"
+                                        item.savedUri != null -> "Done · Saved to selected folder (${formatBytes(item.bytesDownloaded)})"
+                                        else -> "Done (${formatBytes(item.bytesDownloaded)})"
+                                    }
                                     DownloadStatus.FAILED -> "Failed: ${item.error ?: "error"}"
                                 }
                                 Text(
@@ -1115,7 +1154,7 @@ private fun DownloadsTab(
                             }
                         }
 
-                        if (item.status == DownloadStatus.DONE && item.file?.exists() == true) {
+                        if (item.status == DownloadStatus.DONE && (item.file?.exists() == true || !item.savedUri.isNullOrBlank())) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = {
@@ -1130,12 +1169,13 @@ private fun DownloadsTab(
                                 }
                                 Button(
                                     onClick = {
-                                        val f = item.file
-                                        if (f != null && f.exists()) {
+                                        val source = item.file?.takeIf { it.exists() }?.let { Uri.fromFile(it) }
+                                            ?: item.savedUri?.let { Uri.parse(it) }
+                                        if (source != null) {
                                             if (editor.browseRoot == null) editor.useInternalStorage()
                                             BackgroundDownloadManager.markImported(item.id)
                                             editor.requestImports(
-                                                listOf(PendingImport(f.nameWithoutExtension, Uri.fromFile(f).toString()))
+                                                listOf(PendingImport(item.fileName.substringBeforeLast('.', item.fileName), source.toString()))
                                             )
                                             onImported()
                                         }

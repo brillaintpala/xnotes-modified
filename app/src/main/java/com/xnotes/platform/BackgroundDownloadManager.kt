@@ -1,6 +1,8 @@
 package com.xnotes.platform
 
 import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
 import android.util.Base64
 import android.webkit.URLUtil
 import kotlinx.coroutines.CancellationException
@@ -21,6 +23,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import org.json.JSONArray
+import org.json.JSONObject
 
 enum class DownloadStatus { QUEUED, DOWNLOADING, DONE, FAILED }
 
@@ -32,6 +36,8 @@ data class DownloadItem(
     val bytesDownloaded: Long = 0L,
     val totalBytes: Long = -1L,
     val file: File? = null,
+    /** Content URI of the copy saved into the user's SAF-granted folder, when one was requested. */
+    val savedUri: String? = null,
     val error: String? = null,
     val imported: Boolean = false,
 ) {
@@ -45,6 +51,8 @@ data class DownloadItem(
  */
 object BackgroundDownloadManager {
     private const val MAX_PARALLEL = 4
+    private const val PREFS_NAME = "background_download_history"
+    private const val PREFS_ITEMS = "items"
     private const val MAX_BLOB_DOWNLOAD_BYTES = 2L * 1024L * 1024L * 1024L
     private const val CONNECT_TIMEOUT_MS = 20_000
     private const val READ_TIMEOUT_MS = 120_000
@@ -52,21 +60,90 @@ object BackgroundDownloadManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val semaphore = Semaphore(MAX_PARALLEL)
     private val jobs = ConcurrentHashMap<String, Job>()
+    private data class SafCopy(val uri: String, val fileName: String)
     private data class BlobSession(
         val app: Context,
         val target: File,
         val temp: File,
         val output: java.io.FileOutputStream,
+        val mimeType: String?,
+        val destinationTreeUri: String?,
         var bytes: Long = 0L,
         var lastUpdateMs: Long = 0L,
     )
     private val blobSessions = ConcurrentHashMap<String, BlobSession>()
+    private val initLock = Any()
+    @Volatile private var appContext: Context? = null
+    private var loadedFromDisk = false
 
     private val _items = MutableStateFlow<List<DownloadItem>>(emptyList())
     val items: StateFlow<List<DownloadItem>> = _items.asStateFlow()
 
     fun downloadsDir(context: Context): File =
         File(context.applicationContext.filesDir, "notepad_downloads").apply { mkdirs() }
+
+    /** Load saved download history before the Downloads tab is shown or a new job is queued. */
+    fun initialize(context: Context) {
+        val app = context.applicationContext
+        synchronized(initLock) {
+            appContext = app
+            if (loadedFromDisk) return
+            val stored = runCatching {
+                val json = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(PREFS_ITEMS, "[]") ?: "[]"
+                JSONArray(json)
+            }.getOrNull()
+            val restored = buildList {
+                if (stored != null) for (i in 0 until stored.length()) {
+                    val obj = stored.optJSONObject(i) ?: continue
+                    val status = runCatching { DownloadStatus.valueOf(obj.optString("status")) }
+                        .getOrDefault(DownloadStatus.FAILED)
+                    val interrupted = status == DownloadStatus.QUEUED || status == DownloadStatus.DOWNLOADING
+                    val path = obj.optString("file").takeIf { it.isNotBlank() && it != "null" }
+                    val uri = obj.optString("savedUri").takeIf { it.isNotBlank() && it != "null" }
+                    add(
+                        DownloadItem(
+                            id = obj.optString("id"),
+                            fileName = obj.optString("fileName", "download"),
+                            url = obj.optString("url"),
+                            status = if (interrupted) DownloadStatus.FAILED else status,
+                            bytesDownloaded = obj.optLong("bytesDownloaded"),
+                            totalBytes = obj.optLong("totalBytes", -1L),
+                            file = path?.let(::File)?.takeIf { it.exists() },
+                            savedUri = uri,
+                            error = if (interrupted) "Interrupted when the app was closed" else obj.optString("error").takeIf { it.isNotBlank() && it != "null" },
+                            imported = obj.optBoolean("imported"),
+                        ),
+                    )
+                }
+            }
+            _items.value = restored
+            downloadsDir(app).listFiles()?.filter { it.name.endsWith(".part") }?.forEach { it.delete() }
+            loadedFromDisk = true
+            persistItems()
+        }
+    }
+
+    private fun persistItems() {
+        val app = appContext ?: return
+        val array = JSONArray()
+        _items.value.forEach { item ->
+            array.put(JSONObject().apply {
+                put("id", item.id)
+                put("fileName", item.fileName)
+                put("url", item.url)
+                put("status", item.status.name)
+                put("bytesDownloaded", item.bytesDownloaded)
+                put("totalBytes", item.totalBytes)
+                put("file", item.file?.absolutePath ?: JSONObject.NULL)
+                put("savedUri", item.savedUri ?: JSONObject.NULL)
+                put("error", item.error ?: JSONObject.NULL)
+                put("imported", item.imported)
+            })
+        }
+        app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString(PREFS_ITEMS, array.toString())
+            .apply()
+    }
 
     fun enqueueUrl(
         context: Context,
@@ -76,8 +153,10 @@ object BackgroundDownloadManager {
         cookies: String? = null,
         userAgent: String? = null,
         mimeType: String? = null,
+        destinationTreeUri: String? = null,
     ): String {
         val app = context.applicationContext
+        initialize(app)
         val id = UUID.randomUUID().toString()
         val initialName = sanitizeFileName(
             suggestedFileName?.takeIf { it.isNotBlank() }
@@ -90,12 +169,13 @@ object BackgroundDownloadManager {
             status = DownloadStatus.QUEUED,
         )
         _items.update { listOf(item) + it }
+        persistItems()
         syncService(app)
 
         val job = scope.launch {
             try {
                 semaphore.withPermit {
-                    performDownload(app, id, url, initialName, headers, cookies, userAgent)
+                    performDownload(app, id, url, initialName, headers, cookies, userAgent, mimeType, destinationTreeUri)
                 }
             } catch (_: CancellationException) {
                 // Removed by user
@@ -113,8 +193,14 @@ object BackgroundDownloadManager {
     }
 
     /** Start a streamed WebView blob download without passing it through another app or holding it all in memory. */
-    fun beginBlobDownload(context: Context, suggestedFileName: String, mimeType: String?): String {
+    fun beginBlobDownload(
+        context: Context,
+        suggestedFileName: String,
+        mimeType: String?,
+        destinationTreeUri: String? = null,
+    ): String {
         val app = context.applicationContext
+        initialize(app)
         val id = UUID.randomUUID().toString()
         return runCatching {
             val dir = downloadsDir(app)
@@ -122,7 +208,7 @@ object BackgroundDownloadManager {
             val target = uniqueFile(dir, name)
             val temp = File(dir, ".$id.part")
             val output = temp.outputStream()
-            blobSessions[id] = BlobSession(app, target, temp, output)
+            blobSessions[id] = BlobSession(app, target, temp, output, mimeType, destinationTreeUri)
             _items.update {
                 listOf(
                     DownloadItem(
@@ -133,6 +219,7 @@ object BackgroundDownloadManager {
                     ),
                 ) + it
             }
+            persistItems()
             syncService(app)
             id
         }.getOrElse { "" }
@@ -171,12 +258,18 @@ object BackgroundDownloadManager {
                 session.temp.copyTo(session.target, overwrite = true)
                 session.temp.delete()
             }
+            updateItem(id) { it.copy(file = session.target, bytesDownloaded = session.target.length()) }
+            val savedCopy = session.destinationTreeUri?.let {
+                copyFileToGrantedTree(session.app, session.target, it, session.target.name, session.mimeType)
+            }
             updateItem(id) {
                 it.copy(
+                    fileName = savedCopy?.fileName ?: session.target.name,
                     status = DownloadStatus.DONE,
                     bytesDownloaded = session.target.length(),
                     totalBytes = session.target.length(),
                     file = session.target,
+                    savedUri = savedCopy?.uri,
                 )
             }
             syncService(session.app)
@@ -184,7 +277,7 @@ object BackgroundDownloadManager {
         }.getOrElse { error ->
             session.temp.delete()
             val reason = error.message ?: "Could not finish the web download"
-            updateItem(id) { item -> item.copy(status = DownloadStatus.FAILED, error = reason) }
+            updateItem(id) { item -> item.copy(status = DownloadStatus.FAILED, error = reason, file = session.target.takeIf { it.exists() }) }
             syncService(session.app)
             false
         }
@@ -208,6 +301,8 @@ object BackgroundDownloadManager {
         headers: Map<String, String>,
         cookies: String?,
         userAgent: String?,
+        mimeType: String?,
+        destinationTreeUri: String?,
     ) {
         updateItem(id) { it.copy(status = DownloadStatus.DOWNLOADING, error = null) }
         syncService(app)
@@ -284,14 +379,19 @@ object BackgroundDownloadManager {
                 temp.copyTo(target, overwrite = true)
                 temp.delete()
             }
+            updateItem(id) { it.copy(fileName = target.name, totalBytes = total, file = target) }
+            val savedCopy = destinationTreeUri?.let {
+                copyFileToGrantedTree(app, target, it, target.name, contentType ?: mimeType)
+            }
 
             updateItem(id) {
                 it.copy(
-                    fileName = target.name,
+                    fileName = savedCopy?.fileName ?: target.name,
                     status = DownloadStatus.DONE,
                     bytesDownloaded = target.length(),
                     totalBytes = target.length(),
                     file = target,
+                    savedUri = savedCopy?.uri,
                 )
             }
         } finally {
@@ -299,25 +399,87 @@ object BackgroundDownloadManager {
         }
     }
 
+    private fun copyFileToGrantedTree(
+        app: Context,
+        source: File,
+        treeUriRaw: String,
+        suggestedName: String,
+        mimeType: String?,
+    ): SafCopy {
+        val tree = Uri.parse(treeUriRaw)
+        val rootId = DocumentsContract.getTreeDocumentId(tree)
+        val parent = DocumentsContract.buildDocumentUriUsingTree(tree, rootId)
+        val existingNames = runCatching {
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, rootId)
+            app.contentResolver.query(
+                children,
+                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                val index = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                buildSet { while (index >= 0 && cursor.moveToNext()) add(cursor.getString(index).orEmpty().lowercase()) }
+            }.orEmpty()
+        }.getOrDefault(emptySet())
+        val name = uniqueName(suggestedName, existingNames)
+        val mime = mimeType?.substringBefore(';')?.takeIf { '/' in it } ?: "application/octet-stream"
+        val destination = runCatching {
+            DocumentsContract.createDocument(app.contentResolver, parent, mime, name)
+        }.getOrNull() ?: throw IOException("The selected Notepad folder could not create $name")
+        try {
+            val output = app.contentResolver.openOutputStream(destination, "wt")
+                ?: throw IOException("The selected Notepad folder refused $name")
+            source.inputStream().use { input -> output.use { input.copyTo(it) } }
+            SafCopy(destination.toString(), name)
+        } catch (error: Exception) {
+            runCatching { DocumentsContract.deleteDocument(app.contentResolver, destination) }
+            throw IOException("Could not save $name to the selected Notepad folder: ${error.message ?: "storage error"}", error)
+        }
+    }
+
+    private fun uniqueName(name: String, existingLowercase: Set<String>): String {
+        val dot = name.lastIndexOf('.')
+        val stem = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        if (name.lowercase() !in existingLowercase) return name
+        var index = 2
+        var candidate: String
+        do {
+            candidate = "${stem}_$index$ext"
+            index++
+        } while (candidate.lowercase() in existingLowercase)
+        return candidate
+    }
+
     fun renameFile(id: String, newNameRaw: String): Boolean {
         val current = _items.value.firstOrNull { it.id == id } ?: return false
-        val file = current.file ?: return false
-        if (!file.exists()) return false
+        val file = current.file?.takeIf { it.exists() }
+        if (file == null && current.savedUri.isNullOrBlank()) return false
         val clean = sanitizeFileName(newNameRaw.trim())
         if (clean.isEmpty()) return false
-        val finalName = if (!clean.contains('.') && file.extension.isNotEmpty()) {
-            "$clean.${file.extension}"
-        } else {
-            clean
+        val extension = file?.extension?.takeIf { it.isNotEmpty() }
+            ?: current.fileName.substringAfterLast('.', "").takeIf { it.isNotEmpty() }
+        val finalName = if (!clean.contains('.') && extension != null) "$clean.$extension" else clean
+        val target = file?.let { File(it.parentFile, finalName) }
+        if (target?.absolutePath == file?.absolutePath && finalName == current.fileName) return true
+        if (target?.exists() == true) return false
+
+        val app = appContext
+        val renamedUri = current.savedUri?.let { saved ->
+            val context = app ?: return false
+            runCatching {
+                DocumentsContract.renameDocument(context.contentResolver, Uri.parse(saved), finalName)?.toString()
+            }.getOrNull() ?: return false
         }
-        val target = File(file.parentFile, finalName)
-        if (target.absolutePath == file.absolutePath) return true
-        if (target.exists()) return false
-        val ok = file.renameTo(target)
-        if (ok) {
-            updateItem(id) { it.copy(fileName = target.name, file = target) }
+        if (file != null && target != null && !file.renameTo(target)) {
+            if (renamedUri != null && app != null) {
+                runCatching { DocumentsContract.renameDocument(app.contentResolver, Uri.parse(renamedUri), current.fileName) }
+            }
+            return false
         }
-        return ok
+        updateItem(id) { it.copy(fileName = finalName, file = target ?: it.file, savedUri = renamedUri ?: it.savedUri) }
+        return true
     }
 
     fun markImported(id: String) {
@@ -332,17 +494,30 @@ object BackgroundDownloadManager {
         }
         val item = _items.value.firstOrNull { it.id == id }
         item?.file?.delete()
+        item?.savedUri?.let { uri ->
+            runCatching { DocumentsContract.deleteDocument(context.contentResolver, Uri.parse(uri)) }
+        }
         _items.update { list -> list.filterNot { it.id == id } }
+        persistItems()
         syncService(context.applicationContext)
     }
 
     fun clearCompleted(context: Context) {
-        _items.update { list -> list.filter { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING } }
+        val keep = _items.value.filter { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING }
+        (_items.value - keep.toSet()).forEach { item ->
+            item.file?.delete()
+            item.savedUri?.let { uri ->
+                runCatching { DocumentsContract.deleteDocument(context.contentResolver, Uri.parse(uri)) }
+            }
+        }
+        _items.value = keep
+        persistItems()
         syncService(context.applicationContext)
     }
 
     private fun updateItem(id: String, transform: (DownloadItem) -> DownloadItem) {
         _items.update { list -> list.map { if (it.id == id) transform(it) else it } }
+        persistItems()
     }
 
     private fun syncService(app: Context) {

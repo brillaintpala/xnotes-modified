@@ -45,6 +45,9 @@ internal fun installPwWebDownloadHook(webView: WebView) {
           }
 
           window.__notepadPwDownload = function(href, name, mime) {
+            if (typeof href === 'string' && /^https?:/i.test(href)) {
+              return api.enqueueUrl(href, name || '', mime || '', document.location.href, navigator.userAgent);
+            }
             return fetch(href).then(function(response) {
               if (!response.ok) throw new Error('Download request failed: HTTP ' + response.status);
               return response.blob();
@@ -62,15 +65,25 @@ internal fun installPwWebDownloadHook(webView: WebView) {
             const anchor = target && target.closest ? target.closest('a[download]') : null;
             if (!anchor) return;
             const href = anchor.href || '';
-            if (!href.startsWith('blob:') && !href.startsWith('data:')) return;
+            if (!href.startsWith('blob:') && !href.startsWith('data:') && !/^https?:/i.test(href)) return;
             event.preventDefault();
             event.stopImmediatePropagation();
             window.__notepadPwDownload(href, anchor.download, anchor.type || 'application/octet-stream');
           }, true);
 
+          function looksLikeDownload(url) {
+            try {
+              const parsed = new URL(url, document.location.href);
+              return /\.(pdf|epub|djvu|zip|rar|7z|mp4|mkv|mp3|docx?|pptx?|xlsx?)$/i.test(parsed.pathname) ||
+                /(?:download|attachment)=/i.test(parsed.search);
+            } catch (_) { return false; }
+          }
+
           window.open = function(url) {
             if (typeof url === 'string' && (url.startsWith('blob:') || url.startsWith('data:'))) {
               window.__notepadPwDownload(url, 'pw-download.bin', 'application/octet-stream');
+            } else if (typeof url === 'string' && /^https?:/i.test(url) && looksLikeDownload(url)) {
+              window.__notepadPwDownload(url, '', 'application/octet-stream');
             }
             // This embedded browser is intentionally single-page: never spawn an external tab/window.
             return null;
