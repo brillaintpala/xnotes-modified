@@ -82,8 +82,8 @@ import kotlinx.coroutines.launch
 
 internal enum class RepoImportTab { GITHUB, WEB, PW, STUDY_TUBE, VIDEO_PLAYER, DOWNLOADS }
 
-private const val ANNAS_ARCHIVE_URL = "https://annas-archive.gl/"
-private val ALLOWED_BROWSE_HOSTS = listOf("annas-archive.gl")
+private const val ANNAS_ARCHIVE_URL = "https://annas-archive.is/"
+private val ALLOWED_BROWSE_HOSTS = listOf("annas-archive.is")
 
 private fun isAllowedBrowseHost(host: String?): Boolean {
     val h = host?.lowercase() ?: return false
@@ -647,7 +647,7 @@ private fun PullFromWebTab(
                                 onDownloadStarted()
                                 return true
                             }
-                            bannerMsg = "Blocked: only annas-archive.gl is allowed."
+                            bannerMsg = "Blocked: only annas-archive.is is allowed."
                             return true
                         }
                     }
