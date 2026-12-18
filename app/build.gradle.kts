@@ -25,8 +25,8 @@ android {
         applicationId = "com.zui.notes"
         minSdk = 26
         targetSdk = 36
-        versionCode = 74
-        versionName = "0.9.13"
+        versionCode = 75
+        versionName = "0.9.14"
         val allAbis = project.findProperty("allAbis")?.toString()?.toBoolean() == true
         ndk {
             abiFilters += if (allAbis) {

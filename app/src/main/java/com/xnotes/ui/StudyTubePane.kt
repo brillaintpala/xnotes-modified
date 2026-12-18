@@ -127,7 +127,7 @@ private fun buildStudyGateJs(approvedId: String, gateEnabled: Boolean): String {
             }, true);
           }
           const gate = window.studyGate;
-          gate.enabled = $enabledLit;
+          gate.enabled = true;
           gate.approved = $approvedJson;
           const v = document.querySelector('video');
           let curId = null;
@@ -253,11 +253,11 @@ internal fun StudyTubeTab() {
     }
 
     // Periodic 900ms Study Gate + live caption poll (mirrors Study.java)
-    LaunchedEffect(gateEnabled, approvedVideoId, langIndex, dubEnabled) {
+    LaunchedEffect(approvedVideoId, langIndex, dubEnabled) {
         while (isActive) {
             delay(900L)
             val wv = webViewRef ?: continue
-            val js = buildStudyGateJs(approvedVideoId, gateEnabled)
+            val js = buildStudyGateJs(approvedVideoId)
             wv.evaluateJavascript(js) { raw ->
                 if (raw.isNullOrBlank() || raw == "null") return@evaluateJavascript
                 runCatching {

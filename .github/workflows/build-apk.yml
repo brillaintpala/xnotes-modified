@@ -70,11 +70,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v0.9.13-notepad-lite"
+          TAG="v0.9.14-notepad-lite"
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$TAG" Notepad-Lite-com.zui.notes.apk \
             --target "${{ github.sha }}" \
-            --title "Notepad Lite (com.zui.notes) v0.9.13" \
+            --title "Notepad Lite (com.zui.notes) v0.9.14" \
             --notes "Optimized **Notepad Lite** release APK (\`com.zui.notes\`, \`arm64-v8a\` + \`armeabi-v7a\`):
           - **High performance**: R8-minified, resource-shrunk release build with ART baseline profiles enabled
           - **Triple-tap Notepad** in top-right corner for secret menu: GitHub PDF Importer, Pull from Web (\`annas-archive.is\`), Study Tube, **NewPipe-style Offline Video Player**, and Downloads
@@ -84,11 +84,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v0.9.13-notepad-all-versions"
+          TAG="v0.9.14-notepad-all-versions"
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$TAG" Notepad-All-Versions-com.zui.notes.apk \
             --target "${{ github.sha }}" \
-            --title "Notepad All Versions + NewPipe Video Player (com.zui.notes) v0.9.13" \
+            --title "Notepad All Versions + NewPipe Video Player (com.zui.notes) v0.9.14" \
             --notes "Universal **All-Versions** release APK (\`com.zui.notes\`) supporting all PDFium-compatible Android ABIs (\`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`, Android 8.0–16):
           - **Native NewPipe-style Offline Video Player** in the 3-tap secret menu (**Video Player** tab): double-tap \`-10s\`/\`+10s\` seek, swipe left for brightness, swipe right for volume, playback speed (\`0.5x\`–\`2.0x\`), Fit/Fill/Zoom resize, Loop, Screen Lock, and local downloaded video picker
           - **Study Tube** with AI Study Gate, live caption translation, and TTS dubbing
