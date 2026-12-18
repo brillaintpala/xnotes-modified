@@ -48,6 +48,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -111,6 +112,7 @@ internal fun RepoImportPane(
 ) {
     val palette = LocalPalette.current
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
+    var pwTabVisited by remember(initialTab) { mutableStateOf(initialTab == RepoImportTab.PW) }
     var pwFullscreen by remember { mutableStateOf(false) }
     val downloads by BackgroundDownloadManager.items.collectAsState()
 
@@ -157,6 +159,7 @@ internal fun RepoImportPane(
                     activeTab = RepoImportTab.WEB
                 }
                 TabChip("PW", activeTab == RepoImportTab.PW, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
+                    pwTabVisited = true
                     activeTab = RepoImportTab.PW
                 }
                 TabChip("Study Tube", activeTab == RepoImportTab.STUDY_TUBE, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
@@ -174,6 +177,17 @@ internal fun RepoImportPane(
         if (!pwFullscreen) Spacer(Modifier.height(6.dp))
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (pwTabVisited) {
+                PWBrowserTab(
+                    editor = editor,
+                    visible = activeTab == RepoImportTab.PW,
+                    onDownloads = { activeTab = RepoImportTab.DOWNLOADS },
+                    onFullscreenChanged = {
+                        pwFullscreen = it
+                        onFullscreenChanged(it)
+                    },
+                )
+            }
             when (activeTab) {
                 RepoImportTab.GITHUB -> GitHubTab(
                     onDownloadsStarted = { activeTab = RepoImportTab.DOWNLOADS },
@@ -181,14 +195,7 @@ internal fun RepoImportPane(
                 RepoImportTab.WEB -> PullFromWebTab(
                     onDownloadStarted = { /* stays in web view; top-right pill shows live progress */ },
                 )
-                RepoImportTab.PW -> PWBrowserTab(
-                    editor = editor,
-                    onDownloads = { activeTab = RepoImportTab.DOWNLOADS },
-                    onFullscreenChanged = {
-                        pwFullscreen = it
-                        onFullscreenChanged(it)
-                    },
-                )
+                RepoImportTab.PW -> Unit
                 RepoImportTab.STUDY_TUBE -> StudyTubeTab()
                 RepoImportTab.VIDEO_PLAYER -> NewPipeVideoPlayerTab(editor)
                 RepoImportTab.DOWNLOADS -> DownloadsTab(
@@ -674,10 +681,48 @@ private fun PullFromWebTab(
     }
 }
 
+private class PwBlobDownloadBridge(
+    context: android.content.Context,
+    private val onSaved: (String) -> Unit,
+) {
+    private val appContext = context.applicationContext
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val names = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    @android.webkit.JavascriptInterface
+    fun begin(fileName: String?, mimeType: String?): String {
+        val name = fileName?.takeIf { it.isNotBlank() } ?: "pw-download.bin"
+        val id = BackgroundDownloadManager.beginBlobDownload(appContext, name, mimeType)
+        if (id.isNotBlank()) names[id] = name
+        return id
+    }
+
+    @android.webkit.JavascriptInterface
+    fun write(id: String, base64Chunk: String): Boolean =
+        BackgroundDownloadManager.writeBlobDownloadChunk(id, base64Chunk)
+
+    @android.webkit.JavascriptInterface
+    fun finish(id: String): Boolean {
+        val ok = BackgroundDownloadManager.finishBlobDownload(id)
+        val name = names.remove(id) ?: "download"
+        if (ok) mainHandler.post { onSaved(name) }
+        return ok
+    }
+
+    @android.webkit.JavascriptInterface
+    fun fail(id: String, reason: String?) {
+        names.remove(id)
+        BackgroundDownloadManager.failBlobDownload(id, reason ?: "Web download failed")
+    }
+}
+
+private const val PW_DOWNLOAD_BRIDGE_NAME = "NotepadPwDownloads"
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun PWBrowserTab(
     editor: Editor,
+    visible: Boolean,
     onDownloads: () -> Unit,
     onFullscreenChanged: (Boolean) -> Unit,
 ) {
@@ -709,18 +754,24 @@ private fun PWBrowserTab(
     fun closeCustomView() {
         customView?.let { view -> host?.removeView(view) }
         customView = null
-        browser?.visibility = View.VISIBLE
+        browser?.visibility = if (visible) View.VISIBLE else View.GONE
         customViewCallback?.onCustomViewHidden()
         customViewCallback = null
         setFullscreen(false)
     }
 
-    androidx.activity.compose.BackHandler(enabled = fullscreen) {
+    LaunchedEffect(visible) {
+        if (!visible && fullscreen) {
+            if (customView != null) closeCustomView() else setFullscreen(false)
+        }
+    }
+
+    androidx.activity.compose.BackHandler(enabled = visible && fullscreen) {
         if (customView != null) closeCustomView() else setFullscreen(false)
     }
 
-    Column(Modifier.fillMaxSize().background(surface)) {
-        if (!fullscreen) {
+    Column(Modifier.fillMaxSize().then(if (visible) Modifier.background(surface) else Modifier)) {
+        if (visible && !fullscreen) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -734,11 +785,11 @@ private fun PWBrowserTab(
                 TextButton(onClick = { setFullscreen(true) }) { Text("Fullscreen") }
             }
         }
-        if (progress in 1..99 && !fullscreen) {
+        if (visible && progress in 1..99 && !fullscreen) {
             LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth(), color = accentColor)
         }
         downloadNotice?.let { notice ->
-            if (!fullscreen) Text(
+            if (visible && !fullscreen) Text(
                 notice,
                 color = dimColor,
                 fontSize = 12.sp,
@@ -750,6 +801,7 @@ private fun PWBrowserTab(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     FrameLayout(ctx).apply {
+                        visibility = if (visible) View.VISIBLE else View.GONE
                         setBackgroundColor(AndroidColor.BLACK)
                         val container = this
                         val page = WebView(ctx).apply {
@@ -760,9 +812,12 @@ private fun PWBrowserTab(
                             settings.builtInZoomControls = true
                             settings.displayZoomControls = false
                             settings.javaScriptCanOpenWindowsAutomatically = true
-                            settings.setSupportMultipleWindows(false)
+                            settings.setSupportMultipleWindows(true)
                             settings.allowFileAccess = false
                             settings.allowContentAccess = true
+                            addJavascriptInterface(PwBlobDownloadBridge(ctx) { fileName ->
+                                downloadNotice = "Saved $fileName to in-app Downloads"
+                            }, PW_DOWNLOAD_BRIDGE_NAME)
                             settings.mediaPlaybackRequiresUserGesture = false
                             if (android.os.Build.VERSION.SDK_INT >= 26) settings.safeBrowsingEnabled = true
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -778,15 +833,48 @@ private fun PWBrowserTab(
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                     canGoBack = view?.canGoBack() == true
                                     canGoForward = view?.canGoForward() == true
+                                    view?.let(::installPwWebDownloadHook)
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     canGoBack = view?.canGoBack() == true
                                     canGoForward = view?.canGoForward() == true
                                     progress = 100
+                                    view?.let(::installPwWebDownloadHook)
                                 }
                             }
                             webChromeClient = object : WebChromeClient() {
+                                override fun onCreateWindow(
+                                    view: WebView?,
+                                    isDialog: Boolean,
+                                    isUserGesture: Boolean,
+                                    resultMsg: android.os.Message?,
+                                ): Boolean {
+                                    val popup = WebView(ctx).apply {
+                                        settings.javaScriptEnabled = true
+                                        webViewClient = object : WebViewClient() {
+                                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                                val target = request?.url ?: return false
+                                                if (target.scheme?.lowercase() in setOf("http", "https")) browser?.loadUrl(target.toString())
+                                                view?.let { popupView -> popupView.post { popupView.destroy() } }
+                                                return true
+                                            }
+
+                                        }
+                                    }
+                                    val message = resultMsg ?: run {
+                                        popup.destroy()
+                                        return false
+                                    }
+                                    val transport = message.obj as? WebView.WebViewTransport ?: run {
+                                        popup.destroy()
+                                        return false
+                                    }
+                                    transport.webView = popup
+                                    message.sendToTarget()
+                                    return true
+                                }
+
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                     progress = newProgress
                                     canGoBack = view?.canGoBack() == true
@@ -832,15 +920,30 @@ private fun PWBrowserTab(
                             }
                             setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
                                 val scheme = runCatching { Uri.parse(url).scheme?.lowercase() }.getOrNull()
-                                if (scheme !in setOf("http", "https")) {
-                                    downloadNotice = "This download link cannot be opened safely."
+                                val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                                if (scheme == "blob" || scheme == "data") {
+                                    val js = "window.__notepadPwDownload && window.__notepadPwDownload(${org.json.JSONObject.quote(url)}, ${org.json.JSONObject.quote(fileName)}, ${org.json.JSONObject.quote(mimeType ?: "application/octet-stream")});"
+                                    browser?.evaluateJavascript(js, null)
+                                    downloadNotice = "Saving $fileName to in-app Downloads…"
                                     return@setDownloadListener
                                 }
-                                val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                                if (scheme !in setOf("http", "https")) {
+                                    downloadNotice = "This link type cannot be downloaded in-app."
+                                    return@setDownloadListener
+                                }
+                                val referer = browser?.url
+                                val headers = buildMap {
+                                    if (!referer.isNullOrBlank()) {
+                                        put("Referer", referer)
+                                        runCatching { Uri.parse(referer).let { "${it.scheme}://${it.host}" } }
+                                            .getOrNull()?.takeIf { it != "null://null" }?.let { put("Origin", it) }
+                                    }
+                                }
                                 BackgroundDownloadManager.enqueueUrl(
                                     context = context,
                                     url = url,
                                     suggestedFileName = fileName,
+                                    headers = headers,
                                     cookies = CookieManager.getInstance().getCookie(url),
                                     userAgent = userAgent,
                                     mimeType = mimeType,
@@ -859,6 +962,8 @@ private fun PWBrowserTab(
                 },
                 update = { frame ->
                     if (host !== frame) host = frame
+                    frame.visibility = if (visible) View.VISIBLE else View.GONE
+                    if (customView == null) browser?.visibility = if (visible) View.VISIBLE else View.GONE
                 },
                 onRelease = { frame ->
                     browser?.let { page ->

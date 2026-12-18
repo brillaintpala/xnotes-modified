@@ -1,6 +1,7 @@
 package com.xnotes.platform
 
 import android.content.Context
+import android.util.Base64
 import android.webkit.URLUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -44,12 +45,22 @@ data class DownloadItem(
  */
 object BackgroundDownloadManager {
     private const val MAX_PARALLEL = 4
+    private const val MAX_BLOB_DOWNLOAD_BYTES = 2L * 1024L * 1024L * 1024L
     private const val CONNECT_TIMEOUT_MS = 20_000
     private const val READ_TIMEOUT_MS = 120_000
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val semaphore = Semaphore(MAX_PARALLEL)
     private val jobs = ConcurrentHashMap<String, Job>()
+    private data class BlobSession(
+        val app: Context,
+        val target: File,
+        val temp: File,
+        val output: java.io.FileOutputStream,
+        var bytes: Long = 0L,
+        var lastUpdateMs: Long = 0L,
+    )
+    private val blobSessions = ConcurrentHashMap<String, BlobSession>()
 
     private val _items = MutableStateFlow<List<DownloadItem>>(emptyList())
     val items: StateFlow<List<DownloadItem>> = _items.asStateFlow()
@@ -99,6 +110,94 @@ object BackgroundDownloadManager {
         }
         jobs[id] = job
         return id
+    }
+
+    /** Start a streamed WebView blob download without passing it through another app or holding it all in memory. */
+    fun beginBlobDownload(context: Context, suggestedFileName: String, mimeType: String?): String {
+        val app = context.applicationContext
+        val id = UUID.randomUUID().toString()
+        return runCatching {
+            val dir = downloadsDir(app)
+            val name = sanitizeFileName(suggestedFileName.ifBlank { "download_${System.currentTimeMillis()}" })
+            val target = uniqueFile(dir, name)
+            val temp = File(dir, ".$id.part")
+            val output = temp.outputStream()
+            blobSessions[id] = BlobSession(app, target, temp, output)
+            _items.update {
+                listOf(
+                    DownloadItem(
+                        id = id,
+                        fileName = target.name,
+                        url = "blob:pw-live",
+                        status = DownloadStatus.DOWNLOADING,
+                    ),
+                ) + it
+            }
+            syncService(app)
+            id
+        }.getOrElse { "" }
+    }
+
+    /** Append one Base64-encoded chunk from the PW page's Blob stream. */
+    fun writeBlobDownloadChunk(id: String, base64Chunk: String): Boolean {
+        val session = blobSessions[id] ?: return false
+        return runCatching {
+            val bytes = Base64.decode(base64Chunk, Base64.DEFAULT)
+            synchronized(session) {
+                if (session.bytes + bytes.size > MAX_BLOB_DOWNLOAD_BYTES) {
+                    throw IOException("Web download exceeds the 2 GB in-app limit")
+                }
+                session.output.write(bytes)
+                session.bytes += bytes.size
+                val now = System.currentTimeMillis()
+                if (now - session.lastUpdateMs >= 250L) {
+                    session.lastUpdateMs = now
+                    updateItem(id) { it.copy(bytesDownloaded = session.bytes) }
+                    syncService(session.app)
+                }
+            }
+            true
+        }.getOrElse {
+            failBlobDownload(id, it.message ?: "Could not save the web download")
+            false
+        }
+    }
+
+    fun finishBlobDownload(id: String): Boolean {
+        val session = blobSessions.remove(id) ?: return false
+        return runCatching {
+            synchronized(session) { session.output.use { it.flush() } }
+            if (!session.temp.renameTo(session.target)) {
+                session.temp.copyTo(session.target, overwrite = true)
+                session.temp.delete()
+            }
+            updateItem(id) {
+                it.copy(
+                    status = DownloadStatus.DONE,
+                    bytesDownloaded = session.target.length(),
+                    totalBytes = session.target.length(),
+                    file = session.target,
+                )
+            }
+            syncService(session.app)
+            true
+        }.getOrElse { error ->
+            session.temp.delete()
+            val reason = error.message ?: "Could not finish the web download"
+            updateItem(id) { item -> item.copy(status = DownloadStatus.FAILED, error = reason) }
+            syncService(session.app)
+            false
+        }
+    }
+
+    fun failBlobDownload(id: String, reason: String) {
+        val session = blobSessions.remove(id)
+        if (session != null) {
+            runCatching { synchronized(session) { session.output.close() } }
+            session.temp.delete()
+            updateItem(id) { it.copy(status = DownloadStatus.FAILED, error = reason) }
+            syncService(session.app)
+        }
     }
 
     private fun performDownload(
@@ -227,6 +326,10 @@ object BackgroundDownloadManager {
 
     fun deleteItem(context: Context, id: String) {
         jobs.remove(id)?.cancel()
+        blobSessions.remove(id)?.let { session ->
+            runCatching { synchronized(session) { session.output.close() } }
+            session.temp.delete()
+        }
         val item = _items.value.firstOrNull { it.id == id }
         item?.file?.delete()
         _items.update { list -> list.filterNot { it.id == id } }

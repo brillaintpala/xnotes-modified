@@ -1,0 +1,82 @@
+package com.xnotes.ui
+
+import android.webkit.WebView
+
+/** Intercepts WebView blob/data downloads and streams them through the app's own Downloads store. */
+internal fun installPwWebDownloadHook(webView: WebView) {
+    webView.evaluateJavascript(
+        """
+        (function() {
+          if (window.__notepadPwDownloadHookInstalled) return;
+          const api = window.NotepadPwDownloads;
+          if (!api) return;
+          window.__notepadPwDownloadHookInstalled = true;
+
+          function base64(bytes) {
+            let binary = '';
+            const step = 0x8000;
+            for (let i = 0; i < bytes.length; i += step) {
+              binary += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + step, bytes.length)));
+            }
+            return btoa(binary);
+          }
+
+          function saveBlob(blob, name) {
+            const id = api.begin(name || 'pw-download.bin', blob.type || 'application/octet-stream');
+            if (!id) return Promise.reject(new Error('Could not create an in-app download'));
+            const reader = blob.stream().getReader();
+            function pump() {
+              return reader.read().then(function(part) {
+                if (part.done) {
+                  if (!api.finish(id)) throw new Error('Could not finish the in-app download');
+                  return true;
+                }
+                if (!api.write(id, base64(part.value))) {
+                  api.fail(id, 'Could not write a downloaded chunk');
+                  throw new Error('Could not write a downloaded chunk');
+                }
+                return pump();
+              });
+            }
+            return pump().catch(function(error) {
+              api.fail(id, String(error));
+              throw error;
+            });
+          }
+
+          window.__notepadPwDownload = function(href, name, mime) {
+            return fetch(href).then(function(response) {
+              if (!response.ok) throw new Error('Download request failed: HTTP ' + response.status);
+              return response.blob();
+            }).then(function(blob) {
+              if (!blob.type && mime) blob = new Blob([blob], {type: mime});
+              return saveBlob(blob, name || 'pw-download.bin');
+            }).catch(function(error) {
+              console.warn('Notepad in-app download failed', error);
+              return false;
+            });
+          };
+
+          document.addEventListener('click', function(event) {
+            const target = event.target;
+            const anchor = target && target.closest ? target.closest('a[download]') : null;
+            if (!anchor) return;
+            const href = anchor.href || '';
+            if (!href.startsWith('blob:') && !href.startsWith('data:')) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            window.__notepadPwDownload(href, anchor.download, anchor.type || 'application/octet-stream');
+          }, true);
+
+          window.open = function(url) {
+            if (typeof url === 'string' && (url.startsWith('blob:') || url.startsWith('data:'))) {
+              window.__notepadPwDownload(url, 'pw-download.bin', 'application/octet-stream');
+            }
+            // This embedded browser is intentionally single-page: never spawn an external tab/window.
+            return null;
+          };
+        })();
+        """.trimIndent(),
+        null,
+    )
+}
