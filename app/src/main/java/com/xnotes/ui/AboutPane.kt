@@ -100,9 +100,9 @@ fun AboutPane() {
             Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(top = 16.dp, bottom = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            AppIconImage(icon, 72.dp, "xnotes", Modifier.holdForIconPicker(openPicker))
+            AppIconImage(icon, 72.dp, "Notepad", Modifier.holdForIconPicker(openPicker))
             Spacer(Modifier.height(16.dp))
-            Text("xnotes", color = palette.text.toComposeColor(), fontWeight = FontWeight.Bold, fontSize = 24.sp)
+            Text("Notepad", color = palette.text.toComposeColor(), fontWeight = FontWeight.Bold, fontSize = 24.sp)
             Spacer(Modifier.height(5.dp))
             Text(
                 stringResource(R.string.app_tagline),

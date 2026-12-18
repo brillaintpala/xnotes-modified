@@ -22,13 +22,13 @@ android {
     ndkVersion = "27.0.12077973"
 
     defaultConfig {
-        applicationId = "com.xnotes"
+        applicationId = "com.zui.notes"
         minSdk = 26
         targetSdk = 36
         versionCode = 74
         versionName = "0.9.13"
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
         externalNativeBuild {
             cmake {
@@ -71,14 +71,10 @@ android {
 
     buildTypes {
         debug {
-            applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
         }
         release {
-            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
-            // R8 shrinks/optimises release builds (see proguard-rules.pro for the few keeps). R8
-            // output is reproducible (pinned AGP fixes the R8 version + mapping); the one
-            // non-reproducible artefact, the baseline profile, is dropped below (see ArtProfile).
+            signingConfig = if (hasReleaseSigning) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -109,13 +105,7 @@ kotlin {
     }
 }
 
-// F-Droid runs verified builds: its from-source APK must byte-match the released one. AGP's
-// auto-merged baseline profile (assets/dexopt/baseline.prof, built from the Compose/AndroidX
-// library profiles) is not reproducible across build hosts, so omit it from release builds.
-// Tradeoff: slightly slower first-run startup (no ART pre-warm profile).
-tasks.configureEach {
-    if (name.contains("ArtProfile")) enabled = false
-}
+// Keep ART baseline profiles enabled for faster cold startup and smoother Compose scrolling.
 
 dependencies {
     implementation(libs.androidx.core.ktx)

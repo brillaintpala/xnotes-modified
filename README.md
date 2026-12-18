@@ -1,106 +1,102 @@
+<h1 align="center">Notepad (Lite)</h1>
+
 <p align="center">
-  <img src="docs/readme-banner.png" width="100%" alt="xnotes: a handwriting-first notebook for Android" />
+  <strong>A fast, handwriting-first Android notebook, PDF annotator, and study companion (<code>com.zui.notes</code>)</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/shardulvs/xnotes-android/releases/latest"><img src="https://img.shields.io/github/v/release/shardulvs/xnotes-android?style=flat-square&label=release&color=blue" alt="Release" /></a>
-  <a href="https://f-droid.org/en/packages/com.xnotes"><img src="https://img.shields.io/f-droid/v/com.xnotes?style=flat-square" alt="F-Droid" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-orange?style=flat-square" alt="License" /></a>
+  <a href="https://github.com/brillaintpala/xnotes-android/releases/latest">
+    <img src="https://img.shields.io/github/v/release/brillaintpala/xnotes-android?style=flat-square&label=Latest%20APK&color=2ea44f" alt="Latest Release" />
+  </a>
+  <img src="https://img.shields.io/badge/Package-com.zui.notes-blue?style=flat-square" alt="Package com.zui.notes" />
   <img src="https://img.shields.io/badge/Android-8.0%2B-3ddc84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+" />
-  <a href="https://github.com/sponsors/shardulvs"><img src="https://img.shields.io/badge/sponsor-%E2%9D%A4-ec6cb9?style=flat-square&logo=githubsponsors&logoColor=white" alt="Sponsor" /></a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-MIT-orange?style=flat-square" alt="MIT License" />
+  </a>
 </p>
 
 <p align="center">
-  <a href="https://f-droid.org/en/packages/com.xnotes"><img src="https://fdroid.gitlab.io/artwork/badge/get-it-on.png" height="70" alt="Get it on F-Droid" /></a>
-  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/shardulvs/xnotes-android"><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/fcd1807c8f8d2b8a5e27d4214ac4d472ed045598/assets/graphics/badge_obtainium.png" height="70" alt="Get it on Obtainium" /></a>
-  <a href="https://play.google.com/store/apps/details?id=com.xnotes"><img src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png" height="70" alt="Get it on Google Play" /></a>
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/editor.png" width="90%" alt="The xnotes editor with a PDF open in dark mode, annotated by hand with a note, an arrow, a highlight and an underline, and page thumbnails down the left" />
-  <br />
-  <em>Annotating a PDF in dark mode, with the pages inverted</em>
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/explorer.png" width="90%" alt="The xnotes file explorer in gallery view, showing a grid of imported book covers with page counts" />
-  <br />
-  <em>Browsing imported PDFs in the gallery view</em>
+  <a href="https://github.com/brillaintpala/xnotes-android/releases/latest"><strong>⬇️ Download Notepad Lite APK</strong></a>
 </p>
 
 ---
 
-## Features
+## Screenshots
 
-- **Ink that feels like a pen**: pressure-sensitive and low latency, with pens and highlighters.
-- **Neon glow**: make any pen glow.
-- **Disappearing ink**: ink that fades away on its own, great for teaching and presenting.
-- **Tape**: cover answers with tape and tap to peel it back, for testing yourself.
-- **Shape snapping**: draw a rough shape, hold, and it snaps clean.
-- **Sharp at any zoom**: ink and PDFs stay crisp however far you zoom in.
-- **Notebooks and an infinite canvas**: pages when you want structure, endless space when you don't.
-- **Book layouts**: single, double or cover pages, scrolling or page flips.
-- **PDF import**: bring in any PDF and write all over it.
-- **Room for side notes**: widen a PDF's margins on any edge and take notes on the side.
-- **Insert space**: drag anywhere on a page to open up room there, even in the middle of a PDF.
-- **PDF text markups**: highlight, underline and strike out text, add comments, search it.
-- **PDF colour filters**: invert, sepia, contrast, brightness, multiply and screen.
-- **Images stay untouched**: filter a PDF and its photos and images keep their true colours.
-- **Dark and OLED modes**: easy on the eyes at night, true black on OLED screens.
-- **Real PDF export**: sharp vector output with selectable text, links and bookmarks.
-- **Markdown**: write in markdown and it formats as you type.
-- **Typed notes**: tables, LaTeX equations and code highlighting, right on the page.
-- **Audio recording**: record a lecture as you write, and your ink replays in sync with it.
-- **20+ page templates**: Cornell, planners, music staves, isometric and more.
-- **Endless themes**: any accent colour, eight styles for each, dual tone and Material You.
-- **Make it yours**: rearrange the toolbar, float it or dock it on any edge, and pick its size.
-- **Split view**: two notes side by side.
-- **A real file explorer**: grid, gallery, list, column and timeline views, with plenty to customise.
-- **Your notes, your folders**: notes are saved as files in a folder you choose, not locked away in an app's database, so you stay in full control of them.
-- **Works with stylus pens**: S Pen and many others.
-- **Always editable**: nothing gets flattened, so every stroke can be moved, restyled or erased later.
-- **Private**: open source, no account, no ads, no tracking, no internet access.
+<p align="center">
+  <img src="docs/screenshots/editor.png" width="90%" alt="Notepad editor with a PDF open in dark mode, annotated by hand with highlights and notes" />
+  <br />
+  <em>Annotating a PDF in dark mode with inverted pages</em>
+</p>
 
-## Stylus pens
+<p align="center">
+  <img src="docs/screenshots/explorer.png" width="90%" alt="Notepad file explorer in gallery view showing imported PDFs and notebooks" />
+  <br />
+  <em>Browsing imported PDFs and notebooks in the file explorer</em>
+</p>
 
-These are the pens that users reported problems with, and support for them has been added. This is not an exhaustive list: xnotes works with many other pens as well.
+---
 
-How a pen's button behaves depends on what the pen reports to Android:
+## Quick Demo & Custom Features
 
-- **Hold:** hold the button to switch to a tool (eraser, pan) while you write, or while hovering if "Activate during hover" is on.
-- **Click:** a click runs an action (toggle eraser, undo).
+### 1. Hidden PDF Importer (Triple-Tap `Notepad`)
+1. On the Home screen, tap **`Notepad`** in the **top-right corner** (or sidebar header) **3 times consecutively**.
+2. The **PDF Importer** opens with three tabs:
+   - **GitHub**: Enter any public or private repository (`owner/repo` or full URL) + optional **PAN / Personal Access Token**, or tap the one-click **`IIT-JEE-Materials`** preset. Browse folders just like on GitHub, use **Quick search**, check specific PDFs or entire folders, and download them in parallel.
+   - **Pull from Web**: Built-in restricted browser locked to **`https://annas-archive.is/`** (blocks distracting external sites while allowing all download domains/CDNs to download automatically).
+   - **Downloads**: Track parallel background downloads, **rename** files after download, delete, or **Import to Notepad** individually or all at once.
 
-| Pen | Button | What you can set |
-|---|---|---|
-| Samsung S Pen | Hold | A tool while held |
-| OnePlus Stylo | Hold and click | A tool while held, an action on a click |
-| Xiaomi Focus Pen Pro | Pinch, as hold and click | A tool while pinched, an action on a quick pinch. Double-tap and slides need Xiaomi's own software ([#378](https://github.com/shardulvs/xnotes-android/issues/378)). |
-| Redmi Smart Pen | Two buttons, click | An action for each button |
-| Positivo Vision Pen | Two buttons, hold | A tool for each button |
-| Honor Magic-Pencil 4s | Click | An action on a click |
-| Huawei M-Pencil 3 | Double-tap on the barrel | An action on a double-tap |
-| Lenovo Tab Pen Plus | Click | An action on a click |
+### 2. Background Parallel Downloads + Top-Right Progress Pill
+- Up to **4 parallel downloads** run via an Android foreground service, so downloads keep going even if you switch apps or lock your screen.
+- A live **progress pill** in the top-right corner shows active download count & percentage, then switches to **`Done (N)`** when finished. Tap it anytime to rename or import your files.
 
-You set all of these in Preferences, under Input.
+### 3. One-Tap Split Screen (`+` Button)
+- Inside any **Note** or **Infinite Canvas**, tap the **`+`** button on the right end of the toolbar.
+- Search and select any other note, PDF, or canvas to open **two documents side-by-side** with a draggable split divider.
 
-**If your pen is not listed above** and its button doesn't work, install [stylus diagnostics](https://github.com/shardulvs/stylus-diagnostics/releases), record yourself pressing the button, and attach the report to a [new issue](https://github.com/shardulvs/xnotes-android/issues/new). If Android passes the button to apps at all, support can usually be added.
+---
+
+## Notepad Lite Performance Optimizations
+
+- **R8 Minified & Resource-Shrunk Release Build**: Stripped unused code and resources for faster startup and lower RAM usage.
+- **ART Baseline Profiles Enabled**: Pre-compiles hot Compose and UI paths on install for smooth 60fps scrolling and low-latency ink.
+- **Device-Only Native Libraries**: Keeps `arm64-v8a` and `armeabi-v7a` while dropping `x86_64` emulator bloat.
+- **Zero Clutter**: Removed About/Support pages for a clean, distraction-free workspace.
+
+---
+
+## Core Features
+
+- **Low-latency pressure-sensitive ink**: pens, calligraphy, speed/taper strokes, highlighters, neon glow, and disappearing ink.
+- **Study tools**: peelable **Tape** for self-testing, shape snapping, insert space anywhere on a page, and widen PDF margins for side notes.
+- **Notebooks & Infinite Canvas**: structured paged notebooks or endless OpenGL canvas.
+- **PDF power tools**: text highlight/underline/strikethrough, dark/invert/sepia colour filters (keeping embedded photos true-colour), and sharp vector PDF export.
+- **Rich typed notes**: Markdown, LaTeX math equations, tables, and syntax-highlighted code blocks.
+- **Synced Audio Recording**: record lectures while writing and replay ink in sync with audio.
+- **Stylus Support**: Samsung S Pen, Lenovo Tab Pen Plus, OnePlus Stylo, Xiaomi Focus Pen Pro, Redmi Smart Pen, Honor Magic-Pencil, and Huawei M-Pencil.
+
+---
 
 ## Install
 
-| Channel | |
-|---|---|
-| [GitHub Releases](https://github.com/shardulvs/xnotes-android/releases/latest) | Signed APK |
-| [F-Droid](https://f-droid.org/en/packages/com.xnotes) | Built reproducibly from source |
-| [Google Play](https://play.google.com/store/apps/details?id=com.xnotes) | Automatic updates |
+1. Go to **[Releases](https://github.com/brillaintpala/xnotes-android/releases/latest)**.
+2. Download **`Notepad-Lite-com.zui.notes.apk`**.
+3. Install on Android 8.0+ (package ID: `com.zui.notes`).
 
-GitHub and F-Droid ship the same signed APK, so you can switch between them without reinstalling.
+---
 
-## Build from source
+## Build from Source
 
-Needs JDK 17, NDK 27.0.12077973 and CMake 3.22.1.
+Requires **JDK 17**, **Android NDK `27.0.12077973`**, and **CMake `3.22.1`**.
 
 ```bash
-git clone https://github.com/shardulvs/xnotes-android.git
+git clone https://github.com/brillaintpala/xnotes-android.git
 cd xnotes-android
-JAVA_HOME=/path/to/jdk-17 ./gradlew assembleDebug
+./gradlew assembleRelease
 ```
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).

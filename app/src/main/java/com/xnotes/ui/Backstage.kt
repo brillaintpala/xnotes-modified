@@ -158,7 +158,30 @@ import kotlinx.coroutines.withTimeout
 import kotlin.math.roundToInt
 
 /** Which pane the backstage shows on the right. */
-enum class BackstageView { HOME, PREFERENCES, ABOUT, TRASH }
+enum class BackstageView { HOME, PREFERENCES, ABOUT, TRASH, REPO_IMPORT }
+
+/** Fires [onTripleTap] when invoked 3 times consecutively within 1.2 seconds. */
+@Composable
+private fun rememberTripleTap(onTripleTap: () -> Unit): () -> Unit {
+    val latest = rememberUpdatedState(onTripleTap)
+    val tapCount = remember { mutableIntStateOf(0) }
+    val lastTapMs = remember { mutableStateOf(0L) }
+    return remember {
+        {
+            val now = System.currentTimeMillis()
+            if (now - lastTapMs.value > 1200L) {
+                tapCount.intValue = 1
+            } else {
+                tapCount.intValue += 1
+            }
+            lastTapMs.value = now
+            if (tapCount.intValue >= 3) {
+                tapCount.intValue = 0
+                latest.value()
+            }
+        }
+    }
+}
 
 /** Whether the Home explorer is awaiting a new file/folder name. */
 private enum class CreateMode { NONE, FILE, CANVAS, FOLDER }
@@ -359,6 +382,7 @@ private fun BackstageContent(
             BackstageMain(
                 Modifier.fillMaxSize(), editor, view, compact, drawerOpen, { animateClose = true; drawerOpen = true }, { selectView(BackstageView.HOME) },
                 calls, createMode, { createMode = it }, onImportCodeTheme, onImportFont, onBackup, link, { selectView(BackstageView.PREFERENCES) },
+                { selectView(BackstageView.REPO_IMPORT) },
             )
             AnimatedVisibility(
                 visible = drawerOpen,
@@ -397,6 +421,7 @@ private fun BackstageContent(
                 },
                 editor, view, compact, true, { setRailed(false) }, { selectView(BackstageView.HOME) },
                 calls, createMode, { createMode = it }, onImportCodeTheme, onImportFont, onBackup, link, { selectView(BackstageView.PREFERENCES) },
+                { selectView(BackstageView.REPO_IMPORT) },
             )
             // Both stay composed so a fold never pays to build one; only the current one is measured and placed.
             Layout(
@@ -464,7 +489,18 @@ private fun BackstageSidebar(modifier: Modifier, nav: SidebarNav, onCollapse: ()
             Modifier.fillMaxWidth().padding(start = 20.dp, end = 2.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("xnotes", color = palette.text.toComposeColor(), fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            val onXnotesTap = rememberTripleTap { nav.onSelectView(BackstageView.REPO_IMPORT) }
+            Text(
+                "Notepad",
+                color = palette.text.toComposeColor(),
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                modifier = Modifier.clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onXnotesTap,
+                ),
+            )
             Spacer(Modifier.weight(1f))
             Tooltip(stringResource(R.string.collapse_sidebar)) {
                 IconButton(onClick = onCollapse) {
@@ -503,7 +539,6 @@ private fun BackstageSidebar(modifier: Modifier, nav: SidebarNav, onCollapse: ()
             }
         }
         Command(XnotesIcons.sliders, stringResource(R.string.preferences), selected = nav.view == BackstageView.PREFERENCES) { nav.onSelectView(BackstageView.PREFERENCES) }
-        Command(XnotesIcons.info, stringResource(R.string.about), selected = nav.view == BackstageView.ABOUT) { nav.onSelectView(BackstageView.ABOUT) }
     }
 }
 
@@ -539,7 +574,6 @@ private fun BackstageRail(modifier: Modifier, nav: SidebarNav, onExpand: () -> U
         }
         if (nav.trashCount >= 0) RailItem(XnotesIcons.trash, stringResource(R.string.trash), selected = nav.view == BackstageView.TRASH) { nav.onSelectView(BackstageView.TRASH) }
         RailItem(XnotesIcons.sliders, stringResource(R.string.preferences), selected = nav.view == BackstageView.PREFERENCES) { nav.onSelectView(BackstageView.PREFERENCES) }
-        RailItem(XnotesIcons.info, stringResource(R.string.about), selected = nav.view == BackstageView.ABOUT) { nav.onSelectView(BackstageView.ABOUT) }
     }
 }
 
@@ -561,6 +595,7 @@ private fun BackstageMain(
     onBackup: (Boolean) -> Unit,
     link: ExplorerLink,
     onOpenPreferences: () -> Unit,
+    onOpenRepoImport: () -> Unit,
 ) {
     val palette = LocalPalette.current
     Column(modifier) {
@@ -588,10 +623,11 @@ private fun BackstageMain(
         }
         Box(Modifier.weight(1f).fillMaxWidth().padding(start = PANE_GUTTER, end = PANE_GUTTER, top = 4.dp, bottom = 12.dp)) {
             when (view) {
-                BackstageView.HOME -> HomePane(editor, calls, createMode, onCreateMode, sidebarOpen, onShowSidebar, link)
+                BackstageView.HOME -> HomePane(editor, calls, createMode, onCreateMode, sidebarOpen, onShowSidebar, link, onOpenRepoImport)
                 BackstageView.PREFERENCES -> PreferencesPane(editor, compact, sidebarOpen, onShowSidebar, onBackToHome, onImportCodeTheme, onImportFont, onBackup)
                 BackstageView.TRASH -> TrashPane(editor, sidebarOpen, onShowSidebar, onOpenPreferences)
                 BackstageView.ABOUT -> AboutPane()
+                BackstageView.REPO_IMPORT -> RepoImportPane(editor, onBack = onBackToHome)
             }
         }
     }
@@ -849,12 +885,13 @@ private fun HomePane(
     sidebarOpen: Boolean,
     onShowSidebar: () -> Unit,
     link: ExplorerLink,
+    onOpenRepoImport: () -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
     // A tap on empty space anywhere in the pane drops focus from the search field, dismissing it
     // (children like tiles and buttons consume their own taps, so this only fires "outside").
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { focusManager.clearFocus() } }) {
-        ExplorerSection(editor, calls, createMode, onCreateMode, sidebarOpen, onShowSidebar, link)
+        ExplorerSection(editor, calls, createMode, onCreateMode, sidebarOpen, onShowSidebar, link, onOpenRepoImport)
     }
 }
 
@@ -903,10 +940,12 @@ private fun ExplorerSection(
     sidebarOpen: Boolean,
     onShowSidebar: () -> Unit,
     link: ExplorerLink,
+    onOpenRepoImport: () -> Unit,
 ) {
     val palette = LocalPalette.current
     val root = editor.browseRoot
     val nav = link.nav
+    val onXnotesTripleTap = rememberTripleTap(onOpenRepoImport)
     if (root == null) {
         if (nav != null) LaunchedEffect(nav) { link.onNavHandled() }
         Column(Modifier.fillMaxSize()) {
@@ -918,8 +957,36 @@ private fun ExplorerSection(
                         }
                     }
                     Spacer(Modifier.width(4.dp))
-                    Text("xnotes", color = palette.text.toComposeColor(), fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                    Text(
+                        "Notepad",
+                        color = palette.text.toComposeColor(),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp,
+                        modifier = Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onXnotesTripleTap,
+                        ),
+                    )
                 }
+                Spacer(Modifier.weight(1f))
+                DownloadStatusPill(
+                    onClick = onOpenRepoImport,
+                    modifier = Modifier.padding(end = 8.dp),
+                )
+                Text(
+                    "Notepad",
+                    color = palette.textDim.toComposeColor(),
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    modifier = Modifier
+                        .padding(end = 12.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onXnotesTripleTap,
+                        ),
+                )
             }
             Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Spacer(Modifier.weight(1f))
@@ -1773,6 +1840,24 @@ private fun ExplorerSection(
                             MenuItem(stringResource(R.string.forget_folder), XnotesIcons.close, onClick = { moreOpen = false; editor.clearBrowseRoot() })
                         }
                     }
+                    Spacer(Modifier.width(4.dp))
+                    DownloadStatusPill(
+                        onClick = onOpenRepoImport,
+                        modifier = Modifier.padding(end = 4.dp),
+                    )
+                    Text(
+                        "Notepad",
+                        color = palette.textDim.toComposeColor(),
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                        modifier = Modifier
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onXnotesTripleTap,
+                            ),
+                    )
                 }
             }
             // While items are picked, the selection bar stays pinned where the chip row starts.

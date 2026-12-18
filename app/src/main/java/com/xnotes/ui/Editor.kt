@@ -1471,6 +1471,13 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         cm.setPrimaryClip(android.content.ClipData.newPlainText(appContext.getString(R.string.copy), menu.markup.text))
     }
 
+    fun askAiMarkupText() {
+        val menu = markupMenu ?: return
+        markupMenu = null
+        val clean = menu.markup.text.trim()
+        if (clean.isNotEmpty()) onAskAiText?.invoke(clean)
+    }
+
     fun openMarkupLink() {
         val open = markupMenu?.openLink ?: return
         markupMenu = null
@@ -1562,6 +1569,18 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
             val text = withContext(Dispatchers.IO) { sel.text { page -> pdfPages[page]?.let { src.text.get(it) } } }
             if (pdfSource === src) use(text)
         }
+    }
+
+    /** Callback wired by EditorActivity to send selected PDF text to NVIDIA AI. */
+    var onAskAiText: ((String) -> Unit)? = null
+
+    /** Sends the currently selected PDF text straight to NVIDIA AI. */
+    fun askAiPdfText() {
+        withPdfSelectionText { text ->
+            val clean = text.trim()
+            if (clean.isNotEmpty()) onAskAiText?.invoke(clean)
+        }
+        pdfText.clear()
     }
 
     /** Copies the PDF text selection, raw: the PDF's own order, line breaks and hyphens. */
@@ -5459,7 +5478,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
                         done++ // already a PDF in the folder: there is nothing to copy
                     } else {
                         val staged = runCatching {
-                            appContext.contentResolver.openInputStream(android.net.Uri.parse(item.uri))?.let { stageImport(it) }
+                            appContext.contentResolver.openInputStream(android.net.Uri.parse(item.uri))?.use { stageImport(it) }
                         }.getOrNull()
                         if (staged != null) {
                             try {
@@ -5471,7 +5490,10 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
                             }
                         }
                     }
-                    importProgress = ImportProgress(done, items.size)
+                    val progress = ImportProgress(done, items.size)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        importProgress = progress
+                    }
                 }
                 done
             }
@@ -10391,6 +10413,14 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
     fun flowCut() = flowCopySelection(cut = true)
 
     fun flowCopy() = flowCopySelection(cut = false)
+
+    fun flowAskAi() {
+        val sel = flowText.selection.normalized()
+        if (sel.collapsed) return
+        val flow = liveFlow
+        val text = CellIndex(flow.paragraphs).textOf(flow.paragraphs, sel).trim()
+        if (text.isNotEmpty()) onAskAiText?.invoke(text)
+    }
 
     fun flowDeleteSelection() {
         val sel = flowText.selection.normalized()
