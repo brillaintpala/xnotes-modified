@@ -459,7 +459,9 @@ private fun EditorScreen(
     var externalFolderGrantUsed by remember(folderGrantPrefs) {
         mutableStateOf(
             folderGrantPrefs.getBoolean("external_folder_grant_used", false) ||
-                resolver.persistedUriPermissions.any { it.isReadPermission || it.isWritePermission },
+                resolver.persistedUriPermissions.any {
+                    it.uri.authority != "${context.packageName}.documents" && (it.isReadPermission || it.isWritePermission)
+                },
         )
     }
     val initialFolderGrantLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
