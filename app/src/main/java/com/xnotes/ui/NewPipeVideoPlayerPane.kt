@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.xnotes.ui.theme.LocalPalette
+import com.xnotes.ui.theme.toComposeColor
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
