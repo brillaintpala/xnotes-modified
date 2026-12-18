@@ -72,13 +72,7 @@ import kotlinx.coroutines.launch
 
 internal enum class RepoImportTab { GITHUB, WEB, DOWNLOADS }
 
-private const val ANNAS_ARCHIVE_URL = "https://annas-archive.gl/"
-private val ALLOWED_BROWSE_HOSTS = listOf("annas-archive.gl")
-
-private fun isAllowedBrowseHost(host: String?): Boolean {
-    val h = host?.lowercase() ?: return false
-    return ALLOWED_BROWSE_HOSTS.any { allowed -> h == allowed || h.endsWith(".$allowed") }
-}
+private const val PW_LIVE_URL = "https://pw.live/"
 
 private fun looksLikeDownloadUrl(url: String): Boolean {
     val lower = url.lowercase().substringBefore('?')
@@ -142,7 +136,7 @@ internal fun RepoImportPane(
             TabChip("GitHub", activeTab == RepoImportTab.GITHUB, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
                 activeTab = RepoImportTab.GITHUB
             }
-            TabChip("Pull from Web", activeTab == RepoImportTab.WEB, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
+            TabChip("PW Live", activeTab == RepoImportTab.WEB, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
                 activeTab = RepoImportTab.WEB
             }
             TabChip(dlLabel, activeTab == RepoImportTab.DOWNLOADS, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
@@ -543,103 +537,85 @@ private fun PullFromWebTab(
     val palette = LocalPalette.current
     val context = LocalContext.current
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var currentUrl by remember { mutableStateOf(ANNAS_ARCHIVE_URL) }
     var bannerMsg by remember { mutableStateOf<String?>(null) }
+    var fullscreen by remember { mutableStateOf(false) }
 
     val textColor = palette.text.toComposeColor()
     val dimColor = palette.textDim.toComposeColor()
     val accentColor = palette.accent.toComposeColor()
-    val onAccentColor = palette.onAccent.toComposeColor()
 
-    Column(Modifier.fillMaxSize()) {
-        // Site bar: Anna's Archive | Back
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            TabChip("Anna's Archive", true, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
-                bannerMsg = null
-                currentUrl = ANNAS_ARCHIVE_URL
-                webViewRef?.loadUrl(ANNAS_ARCHIVE_URL)
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            if (!fullscreen) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("PW Live", color = textColor, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = { if (webViewRef?.canGoBack() == true) webViewRef?.goBack() }) {
+                        Icon(XnotesIcons.prev, contentDescription = "Back", tint = textColor, modifier = Modifier.size(20.dp))
+                    }
+                    IconButton(onClick = { fullscreen = true }) {
+                        Icon(XnotesIcons.fullscreen, contentDescription = "Fullscreen", tint = textColor, modifier = Modifier.size(20.dp))
+                    }
+                }
+                bannerMsg?.let { msg ->
+                    Text(msg, color = accentColor, fontSize = 12.sp,
+                        modifier = Modifier.fillMaxWidth().background(palette.surface.toComposeColor()).padding(horizontal = 14.dp, vertical = 6.dp))
+                }
             }
-            Spacer(Modifier.weight(1f))
-            IconButton(onClick = { if (webViewRef?.canGoBack() == true) webViewRef?.goBack() }) {
-                Icon(XnotesIcons.prev, contentDescription = "Back", tint = textColor, modifier = Modifier.size(20.dp))
-            }
-        }
 
-        bannerMsg?.let { msg ->
-            Text(
-                text = msg,
-                color = accentColor,
-                fontSize = 12.sp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(palette.surface.toComposeColor())
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+            AndroidView(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.databaseEnabled = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.builtInZoomControls = true
+                        settings.displayZoomControls = false
+                        settings.javaScriptCanOpenWindowsAutomatically = true
+                        settings.setSupportMultipleWindows(true)
+                        settings.mediaPlaybackRequiresUserGesture = false
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                val uri = request?.url ?: return false
+                                val url = uri.toString()
+                                if (looksLikeDownloadUrl(url)) {
+                                    val cookies = CookieManager.getInstance().getCookie(url)
+                                    BackgroundDownloadManager.enqueueUrl(context, url, cookies = cookies,
+                                        userAgent = view?.settings?.userAgentString)
+                                    bannerMsg = "Background download started."
+                                    onDownloadStarted()
+                                    return true
+                                }
+                                return uri.scheme != "http" && uri.scheme != "https"
+                            }
+                        }
+                        setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
+                            val guessed = URLUtil.guessFileName(url, contentDisposition, mimetype)
+                            BackgroundDownloadManager.enqueueUrl(context, url, suggestedFileName = guessed,
+                                cookies = CookieManager.getInstance().getCookie(url), userAgent = userAgent, mimeType = mimetype)
+                            bannerMsg = "Downloading $guessed in background…"
+                            onDownloadStarted()
+                        }
+                        loadUrl(PW_LIVE_URL)
+                        webViewRef = this
+                    }
+                },
+                update = { webViewRef = it },
             )
         }
-
-        AndroidView(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.useWideViewPort = true
-                    settings.loadWithOverviewMode = true
-                    settings.builtInZoomControls = true
-                    settings.displayZoomControls = false
-
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                            val uri = request?.url ?: return false
-                            val urlStr = uri.toString()
-                            if (isAllowedBrowseHost(uri.host)) {
-                                currentUrl = urlStr
-                                bannerMsg = null
-                                return false
-                            }
-                            // Never block download links/domains: hand them to BackgroundDownloadManager!
-                            if (looksLikeDownloadUrl(urlStr)) {
-                                val cookies = CookieManager.getInstance().getCookie(urlStr)
-                                val ua = view?.settings?.userAgentString
-                                BackgroundDownloadManager.enqueueUrl(
-                                    context = context,
-                                    url = urlStr,
-                                    cookies = cookies,
-                                    userAgent = ua,
-                                )
-                                bannerMsg = "Background download started."
-                                onDownloadStarted()
-                                return true
-                            }
-                            bannerMsg = "Blocked: only annas-archive.gl is allowed."
-                            return true
-                        }
-                    }
-
-                    setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
-                        val cookies = CookieManager.getInstance().getCookie(url)
-                        val guessed = URLUtil.guessFileName(url, contentDisposition, mimetype)
-                        BackgroundDownloadManager.enqueueUrl(
-                            context = context,
-                            url = url,
-                            suggestedFileName = guessed,
-                            cookies = cookies,
-                            userAgent = userAgent,
-                            mimeType = mimetype,
-                        )
-                        bannerMsg = "Downloading $guessed in background…"
-                        onDownloadStarted()
-                    }
-
-                    loadUrl(ANNAS_ARCHIVE_URL)
-                    webViewRef = this
-                }
-            },
-        )
+        if (fullscreen) {
+            IconButton(onClick = { fullscreen = false }, modifier = Modifier.align(Alignment.TopEnd)
+                .padding(8.dp).background(palette.surface.toComposeColor(), RoundedCornerShape(24.dp))) {
+                Icon(XnotesIcons.fullscreen, contentDescription = "Exit fullscreen", tint = textColor, modifier = Modifier.size(22.dp))
+            }
+        }
     }
 }
 

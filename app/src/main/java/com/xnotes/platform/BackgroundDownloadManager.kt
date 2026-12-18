@@ -54,8 +54,23 @@ object BackgroundDownloadManager {
     private val _items = MutableStateFlow<List<DownloadItem>>(emptyList())
     val items: StateFlow<List<DownloadItem>> = _items.asStateFlow()
 
-    fun downloadsDir(context: Context): File =
-        File(context.applicationContext.filesDir, "notepad_downloads").apply { mkdirs() }
+    /** Downloads live inside the app-managed Notes tree, so the built-in file manager can browse
+     * and open them without handing the user to Android's file picker or another app. */
+    fun downloadsDir(context: Context): File {
+        val app = context.applicationContext
+        val dir = File(AppStorageDocumentsProvider.rootDir(app), "Downloads")
+        if (!dir.exists()) dir.mkdirs()
+        // Preserve downloads made by older versions when upgrading to the in-app file manager.
+        val legacy = File(app.filesDir, "notepad_downloads")
+        if (legacy.isDirectory) {
+            legacy.listFiles()?.forEach { old ->
+                val target = uniqueFile(dir, old.name)
+                runCatching { old.copyTo(target, overwrite = false); old.delete() }
+            }
+            legacy.delete()
+        }
+        return dir
+    }
 
     fun enqueueUrl(
         context: Context,
