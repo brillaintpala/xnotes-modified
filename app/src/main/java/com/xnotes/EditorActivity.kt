@@ -618,14 +618,15 @@ private fun EditorScreen(
     val saveAudioLauncher = rememberInAppSaveFileLauncher(editor, "application/octet-stream") { uri ->
         val pending = pendingSaveAudio
         pendingSaveAudio = null
-        if (uri == null || pending == null) return@rememberInAppSaveFileLauncher
-        val (pane, item) = pending
-        val file = item.audio.file
-        scope.launch {
-            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } } != null }.getOrDefault(false)
+        if (uri != null && pending != null) {
+            val (pane, item) = pending
+            val file = item.audio.file
+            scope.launch {
+                val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } } != null }.getOrDefault(false)
+                }
+                pane.say(context.getString(if (ok) R.string.audio_saved else R.string.err_save_audio))
             }
-            pane.say(context.getString(if (ok) R.string.audio_saved else R.string.err_save_audio))
         }
     }
 
@@ -731,12 +732,13 @@ private fun EditorScreen(
 
     // A settings backup written where the user picks, or read and held for the go-ahead to apply it.
     val exportSettingsLauncher = rememberInAppSaveFileLauncher(editor, "application/zip") { uri ->
-        if (uri == null) return@rememberInAppSaveFileLauncher
-        scope.launch {
-            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { resolver.openOutputStream(uri, "wt")?.use { editor.exportSettings(it) } != null }.getOrDefault(false)
+        if (uri != null) {
+            scope.launch {
+                val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { resolver.openOutputStream(uri, "wt")?.use { editor.exportSettings(it) } != null }.getOrDefault(false)
+                }
+                editor.message = context.getString(if (ok) R.string.settings_exported else R.string.err_export_settings)
             }
-            editor.message = context.getString(if (ok) R.string.settings_exported else R.string.err_export_settings)
         }
     }
     var pendingBackup by remember { mutableStateOf<Editor.SettingsBackup?>(null) }
