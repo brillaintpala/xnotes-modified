@@ -103,12 +103,13 @@ private fun looksLikeDownloadUrl(url: String): Boolean {
         lower.contains("slow_download")
 }
 
-/** Hidden section (opened by tapping "Notepad" 3 times) for GitHub PDF import, Pull from Web, and Downloads. */
+/** Hidden section (opened by tapping "Notepad" 3 times) for GitHub PDF import, web/PW browsing, and Downloads. */
 @Composable
 internal fun RepoImportPane(
     editor: Editor,
     onBack: () -> Unit,
     initialTab: RepoImportTab = RepoImportTab.GITHUB,
+    onFullscreenChanged: (Boolean) -> Unit = {},
 ) {
     val palette = LocalPalette.current
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
@@ -178,7 +179,10 @@ internal fun RepoImportPane(
                 )
                 RepoImportTab.PW -> PWBrowserTab(
                     onDownloads = { activeTab = RepoImportTab.DOWNLOADS },
-                    onFullscreenChanged = { pwFullscreen = it },
+                    onFullscreenChanged = {
+                        pwFullscreen = it
+                        onFullscreenChanged(it)
+                    },
                 )
                 RepoImportTab.DOWNLOADS -> DownloadsTab(
                     editor = editor,

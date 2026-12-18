@@ -238,9 +238,16 @@ fun Backstage(
     onImportTemplate: () -> Unit = {},
     /** The New note screen asked to make a cover or page template from a picture. */
     onTemplateFromImage: (com.xnotes.core.template.TemplateKind) -> Unit = {},
+    /** Hide the backstage navigation while the embedded PW page is in fullscreen mode. */
+    onBrowserFullscreenChanged: (Boolean) -> Unit = {},
 ) {
     // Below this width the sidebar becomes a slide-over drawer instead of a persistent pane.
     val compact = LocalConfiguration.current.screenWidthDp < COMPACT_WIDTH_DP
+    var browserFullscreen by remember { mutableStateOf(false) }
+    val updateBrowserFullscreen: (Boolean) -> Unit = { full ->
+        browserFullscreen = full
+        onBrowserFullscreenChanged(full)
+    }
     // A folder is required to import into; without one, send the user to pick a folder first.
     val calls = ExplorerCalls(
         openFile = onOpenFile,
@@ -258,7 +265,10 @@ fun Backstage(
     )
     // The backstage is the root of the stack — ordinary base content, not a dialog. The activity
     // window already runs edge-to-edge with the system bars hidden (EditorActivity.applyFullscreen).
-    BackstageContent(editor, compact, view, onSelectView, calls, onExitApp, onImportCodeTheme, onImportFont, onBackup)
+    BackstageContent(
+        editor, compact, view, onSelectView, calls, onExitApp, onImportCodeTheme, onImportFont, onBackup,
+        browserFullscreen, updateBrowserFullscreen,
+    )
 }
 
 /** Width at or above which the sidebar is a persistent pane rather than a drawer. */
@@ -294,6 +304,8 @@ private fun BackstageContent(
     onImportCodeTheme: () -> Unit,
     onImportFont: () -> Unit,
     onBackup: (Boolean) -> Unit,
+    browserFullscreen: Boolean,
+    onBrowserFullscreenChanged: (Boolean) -> Unit,
 ) {
     val palette = LocalPalette.current
     var createMode by remember { mutableStateOf(CreateMode.NONE) }
@@ -386,12 +398,24 @@ private fun BackstageContent(
         }
     }
 
-    if (compact) {
+    if (browserFullscreen && view == BackstageView.REPO_IMPORT) {
+        // Let the embedded page occupy the whole app window, including the normally persistent
+        // navigation rail/sidebar; the PW tab owns the in-page exit and system Back handlers.
+        BackstageMain(
+            Modifier.fillMaxSize(), editor, view, compact, true, {}, { selectView(BackstageView.HOME) },
+            calls, createMode, { createMode = it }, onImportCodeTheme, onImportFont, onBackup, link,
+            { selectView(BackstageView.PREFERENCES) }, { selectView(BackstageView.REPO_IMPORT) },
+            browserFullscreen = true,
+            onBrowserFullscreenChanged = onBrowserFullscreenChanged,
+        )
+    } else if (compact) {
         Box(Modifier.fillMaxSize().background(palette.desk.toComposeColor())) {
             BackstageMain(
                 Modifier.fillMaxSize(), editor, view, compact, drawerOpen, { animateClose = true; drawerOpen = true }, { selectView(BackstageView.HOME) },
                 calls, createMode, { createMode = it }, onImportCodeTheme, onImportFont, onBackup, link, { selectView(BackstageView.PREFERENCES) },
                 { selectView(BackstageView.REPO_IMPORT) },
+                browserFullscreen = false,
+                onBrowserFullscreenChanged = onBrowserFullscreenChanged,
             )
             AnimatedVisibility(
                 visible = drawerOpen,
@@ -431,6 +455,8 @@ private fun BackstageContent(
                 editor, view, compact, true, { setRailed(false) }, { selectView(BackstageView.HOME) },
                 calls, createMode, { createMode = it }, onImportCodeTheme, onImportFont, onBackup, link, { selectView(BackstageView.PREFERENCES) },
                 { selectView(BackstageView.REPO_IMPORT) },
+                browserFullscreen = false,
+                onBrowserFullscreenChanged = onBrowserFullscreenChanged,
             )
             // Both stay composed so a fold never pays to build one; only the current one is measured and placed.
             Layout(
@@ -609,6 +635,8 @@ private fun BackstageMain(
     link: ExplorerLink,
     onOpenPreferences: () -> Unit,
     onOpenRepoImport: () -> Unit,
+    browserFullscreen: Boolean,
+    onBrowserFullscreenChanged: (Boolean) -> Unit,
 ) {
     val palette = LocalPalette.current
     Column(modifier) {
@@ -634,7 +662,10 @@ private fun BackstageMain(
                 }
             }
         }
-        Box(Modifier.weight(1f).fillMaxWidth().padding(start = PANE_GUTTER, end = PANE_GUTTER, top = 4.dp, bottom = 12.dp)) {
+        Box(
+            if (browserFullscreen) Modifier.weight(1f).fillMaxSize()
+            else Modifier.weight(1f).fillMaxWidth().padding(start = PANE_GUTTER, end = PANE_GUTTER, top = 4.dp, bottom = 12.dp)
+        ) {
             when (view) {
                 BackstageView.HOME -> HomePane(editor, calls, createMode, onCreateMode, sidebarOpen, onShowSidebar, link, onOpenRepoImport)
                 BackstageView.ZENITH -> ZenithPane()
@@ -642,7 +673,11 @@ private fun BackstageMain(
                 BackstageView.PREFERENCES -> PreferencesPane(editor, compact, sidebarOpen, onShowSidebar, onBackToHome, onImportCodeTheme, onImportFont, onBackup)
                 BackstageView.TRASH -> TrashPane(editor, sidebarOpen, onShowSidebar, onOpenPreferences)
                 BackstageView.ABOUT -> AboutPane()
-                BackstageView.REPO_IMPORT -> RepoImportPane(editor, onBack = onBackToHome)
+                BackstageView.REPO_IMPORT -> RepoImportPane(
+                    editor,
+                    onBack = onBackToHome,
+                    onFullscreenChanged = onBrowserFullscreenChanged,
+                )
             }
         }
     }

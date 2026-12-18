@@ -196,7 +196,10 @@ class EditorActivity : ComponentActivity() {
             val context = LocalContext.current
             // The tabs hear of every document the panes show, the restored session's included.
             val ed = remember { Editor(context).also { editor = it; it.tabs } }
-            LaunchedEffect(ed.fullscreen) { applyFullscreen(ed.fullscreen) }
+            var embeddedBrowserFullscreen by remember { mutableStateOf(false) }
+            LaunchedEffect(ed.fullscreen, embeddedBrowserFullscreen) {
+                applyFullscreen(ed.fullscreen || embeddedBrowserFullscreen)
+            }
             LaunchedEffect(ed.palette.desk, ed.palette.isDark) { tintSystemBars(ed.palette.desk.toComposeColor().toArgb(), light = !ed.palette.isDark) }
             var ready by remember { mutableStateOf(false) }
             // The Classic icon launches on its glitch loader instead of holding the system splash.
@@ -220,7 +223,7 @@ class EditorActivity : ComponentActivity() {
                             CompositionLocalProvider(com.xnotes.ui.LocalZenithRevisionRequest provides zenithRevisionRequest) {
                                 EditorScreen(
                                     ed,
-                                    fullscreen = ed.fullscreen,
+                                    fullscreen = ed.fullscreen || embeddedBrowserFullscreen,
                                     onToggleFullscreen = ed::toggleFullscreen,
                                     importUri = pendingImport,
                                     onImportConsumed = { pendingImport = null },
@@ -1161,6 +1164,7 @@ private fun EditorScreen(
                     pendingTemplateKind = kind
                     templateFromImageLauncher.launch(arrayOf("image/*"))
                 },
+                onBrowserFullscreenChanged = { embeddedBrowserFullscreen = it },
             )
 
             // TOP LAYER: the open panes (toolbar + canvas each), pushed over backstage. Back acts on
