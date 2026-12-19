@@ -517,7 +517,7 @@ object BackgroundDownloadManager {
             val renamed = runCatching {
                 DocumentsContract.renameDocument(app.contentResolver, temporary, finalName)
             }.getOrNull()
-            if (renamed != null) return renamed to finalName
+            if (renamed != null) return@synchronized renamed to finalName
 
             val mime = mimeType?.substringBefore(';')?.takeIf { '/' in it } ?: "application/octet-stream"
             val destination = DocumentsContract.createDocument(app.contentResolver, parent, mime, finalName)
@@ -529,7 +529,7 @@ object BackgroundDownloadManager {
                     ?: throw IOException("Could not write $finalName")
                 input.use { src -> output.use { dst -> src.copyTo(dst); dst.flush() } }
                 DocumentsContract.deleteDocument(app.contentResolver, temporary)
-                return destination to finalName
+                return@synchronized destination to finalName
             } catch (error: Exception) {
                 runCatching { DocumentsContract.deleteDocument(app.contentResolver, destination) }
                 throw error

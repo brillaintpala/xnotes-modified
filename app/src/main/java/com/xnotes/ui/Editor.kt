@@ -5480,8 +5480,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
                 for (item in items) {
                     if (importCancelled.get()) break
                     if (item.markdown) {
-                        val markdown = readMarkdown(item.uri)
-                        if (markdown != null && createMarkdownNoteFile(treeUri, parentDocId, item.defaultName, markdown) != null) done++
+                        if (importMarkdownNote(item, treeUri, parentDocId)) done++
                     } else if (asPdf && isUnderTree(item.uri, treeUri)) {
                         done++ // already a PDF in the folder: there is nothing to copy
                     } else {
@@ -5510,6 +5509,11 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
             importProgress = null
             importing = false
         }
+    }
+
+    private fun importMarkdownNote(item: PendingImport, treeUri: String, parentDocId: String): Boolean {
+        val markdown = readMarkdown(item.uri) ?: return false
+        return createMarkdownNoteFile(treeUri, parentDocId, item.defaultName, markdown) != null
     }
 
     /** Aborts an in-flight import (the dialog's Cancel) so its stream-copy stops at the next buffer. */
