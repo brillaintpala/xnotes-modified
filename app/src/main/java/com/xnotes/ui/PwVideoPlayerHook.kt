@@ -107,7 +107,8 @@ internal fun installPwVideoPlayerHook(webView: WebView) {
           function wireVideo(video) {
             if (video.__xnotesControlsReady) return;
             video.__xnotesControlsReady = true;
-            video.controls = false;
+            // Preserve a site's start controls until playback begins; showVideo swaps them out
+            // only after the page or the user has actually activated this video.
             video.addEventListener('play', function() { showVideo(video); updatePlayButton(); });
             video.addEventListener('pause', function() { if (currentVideo === video) updatePlayButton(); });
             video.addEventListener('ended', function() { if (currentVideo === video) updatePlayButton(); });
