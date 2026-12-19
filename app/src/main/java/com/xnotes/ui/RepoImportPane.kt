@@ -62,6 +62,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -1128,6 +1130,7 @@ private fun DownloadsTab(
 ) {
     val palette = LocalPalette.current
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val textColor = palette.text.toComposeColor()
     val dimColor = palette.textDim.toComposeColor()
     val accentColor = palette.accent.toComposeColor()
@@ -1135,6 +1138,7 @@ private fun DownloadsTab(
 
     var renamingItem by remember { mutableStateOf<DownloadItem?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var expandedDiagnosticId by remember { mutableStateOf<String?>(null) }
 
     val importableItems = downloads.filter(::isImportableDownloadedNote)
 
@@ -1229,6 +1233,25 @@ private fun DownloadsTab(
                                     },
                                     fontSize = 12.sp,
                                 )
+                                if (item.status == DownloadStatus.FAILED) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        TextButton(
+                                            onClick = {
+                                                val copied = buildString {
+                                                    append(item.error ?: "Download failed")
+                                                    item.diagnostics?.takeIf { it.isNotBlank() }?.let { append("\n\n"); append(it) }
+                                                }
+                                                clipboard.setText(AnnotatedString(copied))
+                                            },
+                                        ) { Text("Copy error", color = accentColor, fontSize = 12.sp) }
+                                        if (!item.diagnostics.isNullOrBlank()) TextButton(
+                                            onClick = { expandedDiagnosticId = if (expandedDiagnosticId == item.id) null else item.id },
+                                        ) { Text(if (expandedDiagnosticId == item.id) "Hide details" else "Details", color = dimColor, fontSize = 12.sp) }
+                                    }
+                                    if (expandedDiagnosticId == item.id && !item.diagnostics.isNullOrBlank()) {
+                                        Text(item.diagnostics, color = dimColor, fontSize = 11.sp)
+                                    }
+                                }
                             }
                             IconButton(onClick = { BackgroundDownloadManager.deleteItem(context, item.id) }) {
                                 Icon(XnotesIcons.trash, contentDescription = "Delete", tint = dimColor, modifier = Modifier.size(18.dp))

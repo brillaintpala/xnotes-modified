@@ -1,7 +1,11 @@
 package com.xnotes.platform
 
 import android.content.Context
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
 import android.util.Base64
 import android.webkit.URLUtil
@@ -51,6 +55,7 @@ data class DownloadItem(
     /** SAF staging document in the selected folder, deleted or renamed when a job completes. */
     val temporaryUri: String? = null,
     val error: String? = null,
+    val diagnostics: String? = null,
     val imported: Boolean = false,
 ) {
     val progress: Float?
@@ -66,6 +71,7 @@ object BackgroundDownloadManager {
     private const val PREFS_NAME = "background_download_history"
     private const val PREFS_ITEMS = "items"
     private const val MAX_BLOB_DOWNLOAD_BYTES = 2L * 1024L * 1024L * 1024L
+    private const val MAX_DOWNLOAD_BYTES = 2L * 1024L * 1024L * 1024L
     private const val CONNECT_TIMEOUT_MS = 20_000
     private const val READ_TIMEOUT_MS = 120_000
     private const val MAX_DOWNLOAD_ATTEMPTS = 3
@@ -74,16 +80,30 @@ object BackgroundDownloadManager {
     private const val MAX_HLS_VARIANTS = 64
     private const val MAX_HLS_SEGMENTS = 100_000
     private const val MAX_HLS_RETRY_DELAY_MS = 30_000L
+    private const val MAX_DASH_SEGMENTS = 100_000
+    private const val MAX_DASH_SIDX_BYTES = 4 * 1024 * 1024
+    private const val MAX_DASH_TRACK_BYTES = 2L * 1024L * 1024L * 1024L
 
     private class DownloadHttpException(
         val statusCode: Int,
         val retryAfterMillis: Long?,
+        val finalUrl: String,
+        val contentType: String?,
         message: String,
     ) : IOException(message)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val semaphore = Semaphore(MAX_PARALLEL)
     private val jobs = ConcurrentHashMap<String, Job>()
+    private data class DiagnosticContext(
+        val stage: String,
+        val httpStatus: Int? = null,
+        val contentType: String? = null,
+        val finalUrl: String? = null,
+        val targetUri: String? = null,
+    )
+    private val diagnosticContexts = ConcurrentHashMap<String, DiagnosticContext>()
+
     private data class BlobSession(
         val app: Context,
         val temporaryUri: Uri,
@@ -150,6 +170,7 @@ object BackgroundDownloadManager {
                                 interrupted -> "Interrupted when the app was closed"
                                 else -> obj.optString("error").takeIf { it.isNotBlank() && it != "null" }
                             },
+                            diagnostics = obj.optString("diagnostics").takeIf { it.isNotBlank() && it != "null" },
                             imported = obj.optBoolean("imported"),
                         ),
                     )
@@ -215,6 +236,7 @@ object BackgroundDownloadManager {
                 put("savedUri", item.savedUri ?: JSONObject.NULL)
                 put("temporaryUri", item.temporaryUri ?: JSONObject.NULL)
                 put("error", item.error ?: JSONObject.NULL)
+                put("diagnostics", item.diagnostics ?: JSONObject.NULL)
                 put("imported", item.imported)
             })
         }
@@ -241,7 +263,7 @@ object BackgroundDownloadManager {
                 ?: URLUtil.guessFileName(url, null, mimeType)
         )
         if (destinationTreeUri.isNullOrBlank()) {
-            _items.update { listOf(DownloadItem(id, initialName, url, DownloadStatus.FAILED, error = "Choose a download folder from the Home tab first.") ) + it }
+            _items.update { listOf(DownloadItem(id, initialName, url, DownloadStatus.FAILED, error = "Choose a download folder from the Home tab first.", diagnostics = "Stage: SAVE\nHTTP status: not requested\nContent-Type: not available\nFinal URL: ${redactUrl(url)}\nBytes received: 0\nTarget URI: not selected\nException: MissingDestinationFolder")) + it }
             persistItems()
             return id
         }
@@ -260,13 +282,44 @@ object BackgroundDownloadManager {
                 semaphore.withPermit {
                     performDownload(app, id, url, initialName, headers, cookies, userAgent, mimeType, destinationTreeUri)
                 }
+                diagnosticContexts.remove(id)
             } catch (_: CancellationException) {
                 // Removed by user
             } catch (e: Exception) {
-                updateItem(id) {
-                    it.copy(status = DownloadStatus.FAILED, error = e.message ?: "Download failed", temporaryUri = null)
+                updateItem(id) { current ->
+                    val http = e as? DownloadHttpException
+                    val context = diagnosticContexts[id]
+                    val stage = when {
+                        e is UnsupportedOperationException || e.message.orEmpty().contains("manifest", true) || e.message.orEmpty().contains("DASH", true) -> "FORMAT"
+                        http != null -> "TRANSFER"
+                        current.temporaryUri != null -> "SAVE"
+                        e.message.orEmpty().contains("PDF", ignoreCase = true) -> "VALIDATE"
+                        else -> context?.stage ?: "TRANSFER"
+                    }
+                    val category = when {
+                        stage == "SAVE" || stage == "OPEN" -> "Storage error"
+                        stage == "FORMAT" || stage == "VALIDATE" -> "Unsupported or invalid format"
+                        http != null || e is SocketException || e is SocketTimeoutException -> "Network error"
+                        else -> "Download error"
+                    }
+                    current.copy(
+                        status = DownloadStatus.FAILED,
+                        error = "$category: ${e.message ?: "Download failed"}",
+                        diagnostics = buildString {
+                            appendLine("Stage: $stage")
+                            appendLine("HTTP status: ${http?.statusCode ?: context?.httpStatus ?: "not available"}")
+                            appendLine("Content-Type: ${http?.contentType ?: context?.contentType ?: "not available"}")
+                            appendLine("Final URL: ${http?.finalUrl?.let(::redactUrl) ?: context?.finalUrl?.let(::redactUrl) ?: redactUrl(current.url)}")
+                            appendLine("Bytes received: ${current.bytesDownloaded}")
+                            appendLine("Target URI: ${current.temporaryUri ?: context?.targetUri ?: destinationTreeUri ?: "not available"}")
+                            append("Exception: ${e.javaClass.simpleName}: ${e.message ?: "Download failed"}")
+                        },
+                        temporaryUri = null,
+                    )
                 }
+                diagnosticContexts.remove(id)
             } finally {
+                diagnosticContexts.remove(id)
                 jobs.remove(id)
                 syncService(app)
             }
@@ -287,6 +340,7 @@ object BackgroundDownloadManager {
                     url = "blob:pw-unavailable",
                     status = DownloadStatus.FAILED,
                     error = reason,
+                    diagnostics = "Stage: DISCOVERY\nHTTP status: not requested\nContent-Type: not available\nFinal URL: not available\nBytes received: 0\nTarget URI: not available\nException: NoSourceAvailable",
                 ),
             ) + it
         }
@@ -405,6 +459,12 @@ object BackgroundDownloadManager {
     ) {
         val treeUri = destinationTreeUri?.takeIf { it.isNotBlank() }
             ?: throw IOException("Choose a download folder from the Home tab first.")
+        noteDiagnostic(id, DiagnosticContext("SAVE", finalUrl = url, targetUri = treeUri))
+        verifyDestinationPermission(app, treeUri)
+        if (isDashUrl(url, mimeType)) {
+            performDashWithRetries(app, id, url, initialName, headers, cookies, userAgent, treeUri)
+            return
+        }
         if (isHlsUrl(url, mimeType)) {
             performHlsWithRetries(app, id, url, initialName, headers, cookies, userAgent, treeUri)
             return
@@ -435,10 +495,343 @@ object BackgroundDownloadManager {
         }
     }
 
+    private fun performDashWithRetries(
+        app: Context,
+        id: String,
+        url: String,
+        initialName: String,
+        headers: Map<String, String>,
+        cookies: String?,
+        userAgent: String?,
+        treeUri: String,
+    ) {
+        var attempt = 0
+        while (true) {
+            attempt++
+            val workDir = File(app.cacheDir, "dash-$id").apply { deleteRecursively(); mkdirs() }
+            try {
+                updateItem(id) { it.copy(status = DownloadStatus.DOWNLOADING, bytesDownloaded = 0L, totalBytes = -1L, temporaryUri = null, error = null) }
+                syncService(app)
+                val (xml, manifestUrl) = fetchBoundedText(url, headers, cookies, userAgent, MAX_HLS_MANIFEST_BYTES)
+                val manifest = try {
+                    DashManifestParser.parse(xml, manifestUrl)
+                } catch (error: UnsupportedOperationException) {
+                    throw error
+                } catch (error: Exception) {
+                    throw IOException("Invalid DASH manifest: ${error.message ?: error.javaClass.simpleName}", error)
+                }
+                val videoTrack = expandDashBaseIndex(manifest.video, headers, cookies, userAgent)
+                val audioTrack = expandDashBaseIndex(manifest.audio, headers, cookies, userAgent)
+                val videoFile = File(workDir, "video.track")
+                val audioFile = File(workDir, "audio.track")
+                downloadDashTrack(app, id, videoTrack, videoFile, headers, cookies, userAgent)
+                downloadDashTrack(app, id, audioTrack, audioFile, headers, cookies, userAgent)
+                val muxed = File(workDir, "download.mp4")
+                muxDashTracks(videoFile, audioFile, muxed)
+                if (!muxed.isFile || muxed.length() <= 0L) throw IOException("DASH muxer produced an empty MP4")
+                saveDashOutput(app, id, muxed, initialName, treeUri)
+                workDir.deleteRecursively()
+                return
+            } catch (error: Exception) {
+                workDir.deleteRecursively()
+                if (attempt >= MAX_DOWNLOAD_ATTEMPTS || !isRetryableDownloadError(error)) throw error
+                val waitMs = retryDelay(error, attempt)
+                updateItem(id) { it.copy(error = "DASH transfer interrupted; restarting safely (${attempt + 1}/$MAX_DOWNLOAD_ATTEMPTS)…") }
+                syncService(app)
+                sleepForRetry(waitMs)
+            }
+        }
+    }
+
+    private fun expandDashBaseIndex(
+        track: DashTrack,
+        headers: Map<String, String>,
+        cookies: String?,
+        userAgent: String?,
+    ): DashTrack {
+        val base = track.baseIndex ?: return track
+        val bytes = fetchDashRange(base.url, base.indexRange, headers, cookies, userAgent, MAX_DASH_SIDX_BYTES)
+        val indexed = parseSidx(base.url, base.indexRange, bytes)
+        if (indexed.isEmpty() || indexed.size > MAX_DASH_SEGMENTS) throw IOException("DASH sidx index contains no supported media references")
+        return track.copy(segments = indexed)
+    }
+
+    private fun fetchDashRange(
+        url: String,
+        range: DashByteRange,
+        headers: Map<String, String>,
+        cookies: String?,
+        userAgent: String?,
+        maxBytes: Int,
+    ): ByteArray {
+        if (range.length > maxBytes) throw IOException("DASH index range exceeds the safe size limit")
+        val conn = openDownloadConnection(url, headers + ("Range" to "bytes=${range.start}-${range.endInclusive}"), cookies, userAgent)
+        try {
+            if (conn.responseCode != HttpURLConnection.HTTP_PARTIAL) {
+                throw IOException("DASH index request expected HTTP 206 for bytes ${range.start}-${range.endInclusive}; received ${conn.responseCode}")
+            }
+            val output = ByteArrayOutputStream()
+            conn.inputStream.use { input ->
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (output.size() + read > maxBytes) throw IOException("DASH index response exceeds the safe size limit")
+                    output.write(buffer, 0, read)
+                }
+            }
+            if (output.size().toLong() != range.length) throw IOException("DASH index response length did not match the requested byte range")
+            return output.toByteArray()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun parseSidx(url: String, requestedRange: DashByteRange, bytes: ByteArray): List<DashSegmentRef> {
+        val type = byteArrayOf('s'.code.toByte(), 'i'.code.toByte(), 'd'.code.toByte(), 'x'.code.toByte())
+        val typeOffset = (0..bytes.size - type.size).firstOrNull { offset ->
+            type.indices.all { bytes[offset + it] == type[it] }
+        } ?: throw IOException("DASH SegmentBase index does not contain an sidx box")
+        val boxStart = typeOffset - 4
+        if (boxStart < 0 || typeOffset + 4 > bytes.size) throw IOException("DASH sidx box header is truncated")
+        val box = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.BIG_ENDIAN)
+        var boxSize = box.getInt(boxStart).toLong() and 0xffffffffL
+        val boxHeaderSize: Int
+        if (boxSize == 1L) {
+            if (boxStart + 16 > bytes.size) throw IOException("DASH extended sidx header is truncated")
+            boxSize = box.getLong(boxStart + 8)
+            boxHeaderSize = 16
+        } else boxHeaderSize = 8
+        if (boxSize < boxHeaderSize + 24 || boxSize > bytes.size - boxStart) throw IOException("DASH sidx box has an invalid size")
+        var cursor = boxStart + boxHeaderSize
+        val version = bytes[cursor].toInt() and 0xff
+        cursor += 4 // version and flags
+        cursor += 4 // reference_ID
+        val timescale = box.getInt(cursor).toLong() and 0xffffffffL
+        if (timescale == 0L) throw IOException("DASH sidx timescale is invalid")
+        cursor += 4
+        val firstOffset = when (version) {
+            0 -> { val value = box.getInt(cursor).toLong() and 0xffffffffL; cursor += 4; value }
+            1 -> { val value = box.getLong(cursor); cursor += 8; value }
+            else -> throw IOException("DASH sidx version $version is unsupported")
+        }
+        cursor += 2 // reserved
+        val referenceCount = box.getShort(cursor).toInt() and 0xffff
+        cursor += 2
+        if (referenceCount <= 0 || referenceCount > MAX_DASH_SEGMENTS || cursor + referenceCount * 12L > boxStart + boxSize) {
+            throw IOException("DASH sidx reference table is invalid or too large")
+        }
+        var mediaOffset = requestedRange.start + boxStart + boxSize + firstOffset
+        val segments = ArrayList<DashSegmentRef>(referenceCount)
+        repeat(referenceCount) {
+            val ref = box.getInt(cursor)
+            val referenceType = (ref ushr 31) != 0
+            val size = (ref and 0x7fffffff).toLong()
+            if (referenceType) throw UnsupportedOperationException("Hierarchical DASH sidx references are not supported")
+            if (size <= 0L || mediaOffset > Long.MAX_VALUE - size) throw IOException("DASH sidx contains an invalid media range")
+            segments += DashSegmentRef(url, DashByteRange(mediaOffset, mediaOffset + size - 1L))
+            mediaOffset += size
+            cursor += 12
+        }
+        return segments
+    }
+
+    private fun downloadDashTrack(
+        app: Context,
+        id: String,
+        track: DashTrack,
+        target: File,
+        headers: Map<String, String>,
+        cookies: String?,
+        userAgent: String?,
+    ) {
+        val parts = listOfNotNull(track.initialization) + track.segments
+        if (parts.isEmpty()) throw IOException("DASH ${track.mimeType} track has no initialization or media segments")
+        var totalBytes = 0L
+        var lastProgressUpdateMs = 0L
+        target.outputStream().buffered().use { output ->
+            for (part in parts) {
+                val requestHeaders = part.range?.let { headers + ("Range" to "bytes=${it.start}-${it.endInclusive}") } ?: headers
+                val conn = openDownloadConnection(part.url, requestHeaders, cookies, userAgent)
+                try {
+                    noteDiagnostic(id, DiagnosticContext("TRANSFER", conn.responseCode, conn.contentType, conn.url.toString(), diagnosticContexts[id]?.targetUri))
+                    if (part.range != null) {
+                        val correctPartial = conn.responseCode == HttpURLConnection.HTTP_PARTIAL
+                        val wholeAtZero = part.range.start == 0L && conn.responseCode == HttpURLConnection.HTTP_OK && conn.contentLengthLong == part.range.length
+                        if (!correctPartial && !wholeAtZero) throw IOException("DASH segment server ignored or misapplied a byte-range request")
+                        if (correctPartial) {
+                            val contentRange = conn.getHeaderField("Content-Range")?.substringAfter("bytes ", "")?.substringBefore('/')?.split('-', limit = 2)
+                            if (contentRange?.getOrNull(0)?.toLongOrNull() != part.range.start || contentRange.getOrNull(1)?.toLongOrNull() != part.range.endInclusive) {
+                                throw IOException("DASH segment Content-Range did not match the requested range")
+                            }
+                        }
+                    }
+                    if (conn.contentType?.substringBefore(';')?.trim()?.equals("text/html", true) == true) {
+                        throw IOException("DASH server returned HTML instead of media data")
+                    }
+                    val bytesBeforePart = totalBytes
+                    val expectedPartBytes = part.range?.length ?: conn.contentLengthLong
+                    conn.inputStream.use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            totalBytes += read
+                            if (totalBytes > MAX_DASH_TRACK_BYTES) throw IOException("DASH track exceeded the 2 GiB safety limit")
+                            output.write(buffer, 0, read)
+                            val now = System.currentTimeMillis()
+                            if (now - lastProgressUpdateMs >= 250L) {
+                                lastProgressUpdateMs = now
+                                updateItem(id) { it.copy(bytesDownloaded = it.bytesDownloaded + read, totalBytes = -1L) }
+                            }
+                        }
+                    }
+                    if (expectedPartBytes > 0L && totalBytes - bytesBeforePart != expectedPartBytes) {
+                        throw IOException("DASH segment was truncated (${totalBytes - bytesBeforePart} of $expectedPartBytes bytes received)")
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+                syncService(app)
+            }
+            output.flush()
+        }
+        if (target.length() == 0L) throw IOException("DASH ${track.mimeType} track returned no media bytes")
+    }
+
+    private fun muxDashTracks(videoFile: File, audioFile: File, outputFile: File) {
+        val video = MediaExtractor()
+        val audio = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        var started = false
+        try {
+            video.setDataSource(videoFile.absolutePath)
+            audio.setDataSource(audioFile.absolutePath)
+            val videoIndex = (0 until video.trackCount).firstOrNull { video.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
+                ?: throw UnsupportedOperationException("DASH video segments could not be parsed as a supported media track")
+            val audioIndex = (0 until audio.trackCount).firstOrNull { audio.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
+                ?: throw UnsupportedOperationException("DASH audio segments could not be parsed as a supported media track")
+            video.selectTrack(videoIndex)
+            audio.selectTrack(audioIndex)
+            muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val outputVideoIndex = muxer.addTrack(video.getTrackFormat(videoIndex))
+            val outputAudioIndex = muxer.addTrack(audio.getTrackFormat(audioIndex))
+            muxer.start()
+            started = true
+            val videoInfo = android.media.MediaCodec.BufferInfo()
+            val audioInfo = android.media.MediaCodec.BufferInfo()
+            var videoDone = false
+            var audioDone = false
+            while (!videoDone || !audioDone) {
+                val videoTime = if (videoDone) Long.MAX_VALUE else video.sampleTime
+                val audioTime = if (audioDone) Long.MAX_VALUE else audio.sampleTime
+                if (videoTime == -1L) videoDone = true
+                if (audioTime == -1L) audioDone = true
+                if (videoDone && audioDone) break
+                val useVideo = !videoDone && (audioDone || videoTime <= audioTime)
+                val extractor = if (useVideo) video else audio
+                val info = if (useVideo) videoInfo else audioInfo
+                val outTrack = if (useVideo) outputVideoIndex else outputAudioIndex
+                val sampleSize = if (Build.VERSION.SDK_INT >= 28) extractor.sampleSize else {
+                    runCatching { extractor.getTrackFormat(if (useVideo) videoIndex else audioIndex).getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).toLong() }
+                        .getOrDefault(2L * 1024L * 1024L)
+                }
+                if (sampleSize < 0L) {
+                    if (useVideo) videoDone = true else audioDone = true
+                    continue
+                }
+                if (sampleSize > Int.MAX_VALUE) throw IOException("DASH sample is too large to mux safely")
+                val buffer = java.nio.ByteBuffer.allocateDirect(sampleSize.toInt().coerceAtLeast(1))
+                val read = extractor.readSampleData(buffer, 0)
+                if (read < 0) {
+                    if (useVideo) videoDone = true else audioDone = true
+                    continue
+                }
+                info.set(0, read, extractor.sampleTime.coerceAtLeast(0L), extractor.sampleFlags)
+                buffer.position(0)
+                buffer.limit(read)
+                muxer.writeSampleData(outTrack, buffer, info)
+                extractor.advance()
+            }
+            muxer.stop()
+            started = false
+        } catch (error: IllegalArgumentException) {
+            throw UnsupportedOperationException("DASH audio/video codecs or container are not compatible with Android MP4 muxing: ${error.message}", error)
+        } catch (error: RuntimeException) {
+            throw UnsupportedOperationException("Android could not mux this DASH codec/container combination: ${error.message ?: error.javaClass.simpleName}", error)
+        } finally {
+            if (started) runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
+            runCatching { video.release() }
+            runCatching { audio.release() }
+        }
+    }
+
+    private fun saveDashOutput(app: Context, id: String, source: File, initialName: String, treeUri: String) {
+        val name = sanitizeFileName(initialName.substringBeforeLast('.', initialName) + ".mp4")
+        var staging: Uri? = null
+        try {
+            noteDiagnostic(id, DiagnosticContext("SAVE", finalUrl = null, contentType = "video/mp4", targetUri = treeUri))
+            staging = createTemporaryDocument(app, treeUri, id, name, "video/mp4")
+            noteDiagnostic(id, DiagnosticContext("SAVE", contentType = "video/mp4", targetUri = staging.toString()))
+            updateItem(id) { it.copy(fileName = name, totalBytes = source.length(), temporaryUri = staging.toString()) }
+            val out = app.contentResolver.openOutputStream(staging, "w")
+                ?: throw IOException("The selected folder could not open the DASH output for writing")
+            var copied = 0L
+            var lastProgressUpdateMs = 0L
+            source.inputStream().buffered().use { input -> out.use { output ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                    copied += count
+                    val now = System.currentTimeMillis()
+                    if (now - lastProgressUpdateMs >= 250L) {
+                        lastProgressUpdateMs = now
+                        updateItem(id) { it.copy(bytesDownloaded = copied, totalBytes = source.length()) }
+                    }
+                }
+                output.flush()
+            } }
+            if (copied != source.length()) throw IOException("DASH MP4 save was incomplete ($copied/${source.length()} bytes)")
+            val saved = finalizeTemporaryDocument(app, treeUri, staging, name, "video/mp4")
+            staging = null
+            updateItem(id) { it.copy(fileName = saved.second, status = DownloadStatus.DONE, bytesDownloaded = copied, totalBytes = copied, savedUri = saved.first.toString(), temporaryUri = null, error = null, diagnostics = null) }
+            syncService(app)
+        } catch (error: Exception) {
+            staging?.let { runCatching { DocumentsContract.deleteDocument(app.contentResolver, it) } }
+            throw error
+        }
+    }
+
+    private fun noteDiagnostic(id: String, context: DiagnosticContext) {
+        diagnosticContexts[id] = context
+    }
+
+    private fun redactUrl(value: String): String = runCatching {
+        Uri.parse(value).buildUpon().clearQuery().fragment(null).build().toString()
+    }.getOrDefault(value.substringBefore('?').substringBefore('#'))
+
     private fun isHlsUrl(url: String, mimeType: String?): Boolean {
         val path = runCatching { Uri.parse(url).path.orEmpty() }.getOrDefault("")
         val mime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
         return path.endsWith(".m3u8", ignoreCase = true) || mime.contains("mpegurl") || mime == "application/x-mpegurl"
+    }
+
+    private fun verifyDestinationPermission(app: Context, treeUriRaw: String) {
+        val tree = Uri.parse(treeUriRaw)
+        if (tree.authority == "${app.packageName}.documents") return
+        val granted = app.contentResolver.persistedUriPermissions.any { permission ->
+            permission.uri == tree && permission.isWritePermission
+        }
+        if (!granted) throw IOException("The selected folder's saved write permission is missing or expired. Download cannot save to that folder.")
+    }
+
+    private fun isDashUrl(url: String, mimeType: String?): Boolean {
+        val path = runCatching { Uri.parse(url).path.orEmpty() }.getOrDefault("")
+        val mime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return path.endsWith(".mpd", ignoreCase = true) || mime == "application/dash+xml"
     }
 
     private fun isRetryableDownloadError(error: Throwable): Boolean = when (error) {
@@ -448,7 +841,11 @@ object BackgroundDownloadManager {
             !message.startsWith("HTTP 4") &&
                 !message.contains("unsupported", ignoreCase = true) &&
                 !message.contains("separate audio track", ignoreCase = true) &&
-                !message.contains("instead of", ignoreCase = true)
+                !message.contains("instead of", ignoreCase = true) &&
+                !message.contains("PDF", ignoreCase = true) &&
+                !message.contains("signature", ignoreCase = true) &&
+                !message.contains("permission", ignoreCase = true) &&
+                !message.contains("could not", ignoreCase = true)
         }
         else -> false
     }
@@ -723,12 +1120,21 @@ object BackgroundDownloadManager {
                 continue
             }
             if (code !in 200..299) {
-                val message = runCatching { connection.errorStream?.bufferedReader()?.use { it.readText().take(256) } }.getOrNull()
+                val message = runCatching {
+                    connection.errorStream?.bufferedReader()?.use { reader ->
+                        val chars = CharArray(256)
+                        val count = reader.read(chars)
+                        if (count > 0) String(chars, 0, count) else null
+                    }
+                }.getOrNull()
                 val retryAfter = parseRetryAfterMillis(connection.getHeaderField("Retry-After"))
+                val failedContentType = connection.contentType
                 connection.disconnect()
                 throw DownloadHttpException(
                     statusCode = code,
                     retryAfterMillis = retryAfter,
+                    finalUrl = currentUrl,
+                    contentType = failedContentType,
                     message = "HTTP $code${message?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""}",
                 )
             }
@@ -747,6 +1153,7 @@ object BackgroundDownloadManager {
         var temporaryUri: Uri? = null
         try {
             val contentType = conn.contentType
+            noteDiagnostic(id, DiagnosticContext("TRANSFER", conn.responseCode, contentType, conn.url.toString()))
             val disposition = conn.getHeaderField("Content-Disposition")
             val responseName = URLUtil.guessFileName(conn.url.toString(), disposition, contentType ?: mimeType)
             val responseExtension = URLUtil.guessFileName(conn.url.toString(), null, contentType ?: mimeType)
@@ -763,37 +1170,73 @@ object BackgroundDownloadManager {
             )
             val total = conn.contentLengthLong
             val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            val isPdf = extension == "pdf" || contentType?.substringBefore(';')?.trim()?.equals("application/pdf", true) == true || mimeType?.substringBefore(';')?.trim()?.equals("application/pdf", true) == true
             if (contentType?.substringBefore(';')?.trim()?.equals("text/html", true) == true && extension !in setOf("html", "htm")) {
+                noteDiagnostic(id, DiagnosticContext("VALIDATE", conn.responseCode, contentType, conn.url.toString()))
                 throw IOException("The server returned a web page instead of the requested download")
             }
+            noteDiagnostic(id, DiagnosticContext("SAVE", conn.responseCode, contentType, conn.url.toString(), treeUri))
             val staging = createTemporaryDocument(app, treeUri, id, name, contentType ?: mimeType)
             temporaryUri = staging
+            noteDiagnostic(id, DiagnosticContext("SAVE", conn.responseCode, contentType, conn.url.toString(), staging.toString()))
             updateItem(id) { it.copy(fileName = name, totalBytes = total, temporaryUri = staging.toString()) }
-            val output = app.contentResolver.openOutputStream(staging, "w")
-                ?: throw IOException("The selected folder refused $name")
 
             var downloaded = 0L
             var lastNotify = 0L
-            conn.inputStream.use { input -> output.use { out ->
-                val buffer = ByteArray(32 * 1024)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    out.write(buffer, 0, read)
-                    downloaded += read
-                    val now = System.currentTimeMillis()
-                    if (now - lastNotify >= 250L) {
-                        lastNotify = now
-                        updateItem(id) { it.copy(bytesDownloaded = downloaded, totalBytes = total) }
-                        syncService(app)
-                    }
+            conn.inputStream.use { input ->
+                val prefix = ByteArray(5)
+                var prefixSize = 0
+                while (prefixSize < prefix.size) {
+                    val count = input.read(prefix, prefixSize, prefix.size - prefixSize)
+                    if (count < 0) break
+                    prefixSize += count
                 }
-                out.flush()
-            } }
+                if (isPdf && (prefixSize < 5 || String(prefix, Charsets.US_ASCII) != "%PDF-")) {
+                    noteDiagnostic(id, DiagnosticContext("VALIDATE", conn.responseCode, contentType, conn.url.toString(), staging.toString()))
+                    throw IOException("The response was not a PDF file (missing %PDF- signature); the server may have returned an HTML or access-error page")
+                }
+                val output = app.contentResolver.openOutputStream(staging, "w")
+                    ?: throw IOException("The selected folder refused $name")
+                output.use { out ->
+                    if (prefixSize > 0) { out.write(prefix, 0, prefixSize); downloaded += prefixSize }
+                    val buffer = ByteArray(32 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (downloaded + read > MAX_DOWNLOAD_BYTES) throw IOException("Download exceeds the 2 GB safety limit")
+                        out.write(buffer, 0, read)
+                        downloaded += read
+                        val now = System.currentTimeMillis()
+                        if (now - lastNotify >= 250L) {
+                            lastNotify = now
+                            updateItem(id) { it.copy(bytesDownloaded = downloaded, totalBytes = total) }
+                            syncService(app)
+                        }
+                    }
+                    out.flush()
+                }
+            }
             if (downloaded == 0L) throw IOException("The server returned an empty file")
+            if (total > 0L && downloaded != total) throw IOException("The download was incomplete ($downloaded of $total bytes received)")
 
             val saved = finalizeTemporaryDocument(app, treeUri, staging, name, contentType ?: mimeType)
             temporaryUri = null
+            updateItem(id) { it.copy(fileName = saved.second, bytesDownloaded = downloaded, totalBytes = downloaded, savedUri = saved.first.toString(), temporaryUri = null) }
+            if (isPdf) {
+                noteDiagnostic(id, DiagnosticContext("OPEN", conn.responseCode, contentType, conn.url.toString(), saved.first.toString()))
+                val savedInput = app.contentResolver.openInputStream(saved.first)
+                    ?: throw IOException("Saved PDF exists but ContentResolver.openInputStream returned null")
+                val signature = savedInput.use { input -> ByteArray(5).also { buffer ->
+                    var count = 0
+                    while (count < buffer.size) {
+                        val read = input.read(buffer, count, buffer.size - count)
+                        if (read < 0) break
+                        count += read
+                    }
+                    if (count != buffer.size) throw IOException("Saved PDF could not be read back completely")
+                } }
+                if (String(signature, Charsets.US_ASCII) != "%PDF-") throw IOException("Saved file failed PDF signature validation")
+            }
             updateItem(id) {
                 it.copy(
                     fileName = saved.second,
@@ -803,6 +1246,8 @@ object BackgroundDownloadManager {
                     file = null,
                     savedUri = saved.first.toString(),
                     temporaryUri = null,
+                    error = null,
+                    diagnostics = null,
                 )
             }
         } catch (error: Exception) {

@@ -145,10 +145,7 @@ internal fun installPwVideoPlayerHook(webView: WebView) {
               }
               const dashSource = direct.find(function(url) { return kind(url) === 'dash'; }) || resources.find(function(url) { return kind(url) === 'dash'; });
               if (dashSource) {
-                if (window.NotepadPwDownloads) window.NotepadPwDownloads.recordFailure(
-                  document.title || 'PW video',
-                  'This page exposes a DASH manifest, but its audio/video tracks need a separate muxer. The app will not save the MPD as if it were a video file.'
-                );
+                window.__notepadPwDownload(dashSource, document.title || 'video', 'application/dash+xml');
                 return;
               }
               const objectUrl = video.currentSrc || video.src;
