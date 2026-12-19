@@ -1,11 +1,11 @@
 package com.xnotes.ui
 
 import android.webkit.WebView
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 
 /** Routes PW's ordinary HTTP downloads through the same native queue as Anna's Archive. */
-internal fun installPwWebDownloadHook(webView: WebView) {
-    webView.evaluateJavascript(
-        """
+private val PW_WEB_DOWNLOAD_HOOK = """
         (function() {
           if (window.__notepadPwDownloadHookInstalled) return;
           const api = window.NotepadPwDownloads;
@@ -62,13 +62,11 @@ internal fun installPwWebDownloadHook(webView: WebView) {
             if (typeof href === 'string' && href.startsWith('blob:')) {
               heldUrls.add(href);
               const blob = blobByObjectUrl.get(href);
-              // A PW page may have created its object URL before our injected hook ran. Fetching
-              // the still-live blob URL works in that case and avoids losing the download.
-              const source = blob ? Promise.resolve(blob) : fetch(href).then(function(response) {
-                if (!response.ok) throw new Error('PW temporary download expired; retry the download');
-                return response.blob();
-              });
-              return source.finally(function() {
+              if (!blob) {
+                heldUrls.delete(href);
+                return Promise.reject(new Error('PW temporary file was not captured at document start. Reload the PW page and retry the download.'));
+              }
+              return Promise.resolve(blob).finally(function() {
                 heldUrls.delete(href);
                 if (pendingRevokes.delete(href)) {
                   blobByObjectUrl.delete(href);
@@ -77,12 +75,26 @@ internal fun installPwWebDownloadHook(webView: WebView) {
               });
             }
             if (typeof href === 'string' && href.startsWith('data:')) {
-              return fetch(href).then(function(response) {
-                if (!response.ok) throw new Error('Data download could not be read');
-                return response.blob();
-              });
+              try {
+                const comma = href.indexOf(',');
+                if (comma < 0) throw new Error('Malformed PW data download');
+                const metadata = href.slice(5, comma);
+                const payload = href.slice(comma + 1);
+                const mime = metadata.split(';')[0] || 'application/octet-stream';
+                let bytes;
+                if (/;base64/i.test(metadata)) {
+                  const binary = atob(payload);
+                  bytes = new Uint8Array(binary.length);
+                  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+                } else {
+                  bytes = new TextEncoder().encode(decodeURIComponent(payload));
+                }
+                return Promise.resolve(new Blob([bytes], {type: mime}));
+              } catch (error) {
+                return Promise.reject(new Error('PW data download could not be decoded: ' + String(error)));
+              }
             }
-            return Promise.reject(new Error('This PW download is not a direct web link'));
+            return Promise.reject(new Error('This PW download is not a direct HTTP or captured Blob link'));
           }
 
           function base64(bytes) {
@@ -163,9 +175,30 @@ internal fun installPwWebDownloadHook(webView: WebView) {
             return null;
           };
         })();
-        """.trimIndent(),
-        null,
-    )
+""".trimIndent()
+
+private val pwHookDocumentStartWebViews = java.util.WeakHashMap<WebView, Boolean>()
+
+/** Register before the initial URL is loaded so Blob URLs are captured before page scripts create them. */
+internal fun installPwWebDownloadHook(webView: WebView) {
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+        val firstRegistration = synchronized(pwHookDocumentStartWebViews) {
+            if (pwHookDocumentStartWebViews.containsKey(webView)) false
+            else {
+                pwHookDocumentStartWebViews[webView] = true
+                true
+            }
+        }
+        if (firstRegistration) {
+            runCatching {
+                WebViewCompat.addDocumentStartJavaScript(webView, PW_WEB_DOWNLOAD_HOOK, setOf("*"))
+            }.onFailure {
+                synchronized(pwHookDocumentStartWebViews) { pwHookDocumentStartWebViews.remove(webView) }
+            }
+        }
+    }
+    // Also install immediately in the current document (onPageStarted/onPageFinished calls).
+    webView.evaluateJavascript(PW_WEB_DOWNLOAD_HOOK, null)
 }
 
 /** Dispatch a WebView-reported Blob/data download into the same in-app download manager. */

@@ -1051,6 +1051,8 @@ private fun PWBrowserTab(
                             val resumeUrl = currentPageUrl?.takeIf {
                                 Uri.parse(it).scheme?.lowercase() in setOf("http", "https")
                             } ?: "https://pw.live/"
+                            // Register document-start Blob capture before the first site script runs.
+                            installPwWebDownloadHook(this)
                             loadUrl(resumeUrl)
                         }
                         browser = page
