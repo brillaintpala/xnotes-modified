@@ -85,26 +85,6 @@ import kotlinx.coroutines.withContext
 internal enum class RepoImportTab { GITHUB, WEB, PW, STUDY_TUBE, VIDEO_PLAYER, DOWNLOADS }
 
 private const val ANNAS_ARCHIVE_URL = "https://annas-archive.is/"
-private val ALLOWED_BROWSE_HOSTS = listOf("annas-archive.is")
-
-private fun isAllowedBrowseHost(host: String?): Boolean {
-    val h = host?.lowercase() ?: return false
-    return ALLOWED_BROWSE_HOSTS.any { allowed -> h == allowed || h.endsWith(".$allowed") }
-}
-
-private fun looksLikeDownloadUrl(url: String): Boolean {
-    val lower = url.lowercase().substringBefore('?')
-    return lower.endsWith(".pdf") ||
-        lower.endsWith(".epub") ||
-        lower.endsWith(".djvu") ||
-        lower.endsWith(".zip") ||
-        lower.contains("/download/") ||
-        lower.contains("/d3/") ||
-        lower.contains("dl.php") ||
-        lower.contains("fast_download") ||
-        lower.contains("slow_download")
-}
-
 /** Hidden section (opened by tapping "Notepad" 3 times) for GitHub PDF import, web/PW browsing, and Downloads. */
 @Composable
 internal fun RepoImportPane(
@@ -652,30 +632,15 @@ private fun PullFromWebTab(
                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                             val uri = request?.url ?: return false
                             val urlStr = uri.toString()
-                            if (isAllowedBrowseHost(uri.host)) {
-                                currentUrl = urlStr
-                                bannerMsg = null
-                                return false
-                            }
-                            // Never block download links/domains: hand them to BackgroundDownloadManager!
-                            if (looksLikeDownloadUrl(urlStr)) {
-                                val cookies = CookieManager.getInstance().getCookie(urlStr)
-                                val ua = view?.settings?.userAgentString
-                                val headers = view?.url?.takeIf { it.isNotBlank() }?.let { mapOf("Referer" to it) }.orEmpty()
-                                BackgroundDownloadManager.enqueueUrl(
-                                    context = context,
-                                    url = urlStr,
-                                    cookies = cookies,
-                                    userAgent = ua,
-                                    headers = headers,
-                                    destinationTreeUri = editor.browseRoot,
-                                )
-                                bannerMsg = if (editor.browseRoot == null) "Choose a download folder on the Home tab first." else "Background download started; saving to the selected folder."
-                                onDownloadStarted()
+                            if (uri.scheme?.lowercase() !in setOf("http", "https")) {
+                                bannerMsg = "Blocked: only web links are supported in Pull from Web."
                                 return true
                             }
-                            bannerMsg = "Blocked: only annas-archive.is is allowed."
-                            return true
+                            // Let WebView perform ordinary browser navigation first. Its native
+                            // DownloadListener below receives attachment/unsupported MIME responses.
+                            currentUrl = urlStr
+                            bannerMsg = null
+                            return false
                         }
                     }
 
@@ -913,27 +878,10 @@ private fun PWBrowserTab(
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                     val uri = request?.url ?: return false
-                                    val url = uri.toString()
                                     val scheme = uri.scheme?.lowercase()
-                                    if (scheme in setOf("http", "https") && looksLikeDownloadUrl(url)) {
-                                        val referer = view?.url
-                                        val headers = buildMap {
-                                            if (!referer.isNullOrBlank()) put("Referer", referer)
-                                        }
-                                        BackgroundDownloadManager.enqueueUrl(
-                                            context = context,
-                                            url = url,
-                                            suggestedFileName = URLUtil.guessFileName(url, null, "application/pdf"),
-                                            headers = headers,
-                                            cookies = CookieManager.getInstance().getCookie(url),
-                                            userAgent = view?.settings?.userAgentString,
-                                            mimeType = "application/pdf",
-                                            destinationTreeUri = editor.browseRoot,
-                                        )
-                                        downloadNotice = if (editor.browseRoot == null) "Choose a download folder on the Home tab first." else "Downloading to the selected folder; progress is in Downloads."
-                                        return true
-                                    }
-                                    // Keep ordinary pages in Notepad, but never hand unsafe schemes to WebView.
+                                    // Let WebView decide whether a response is a page or a download.
+                                    // Its DownloadListener below receives the final URL, MIME type,
+                                    // filename and user agent just like a browser download callback.
                                     return scheme !in setOf("http", "https")
                                 }
 

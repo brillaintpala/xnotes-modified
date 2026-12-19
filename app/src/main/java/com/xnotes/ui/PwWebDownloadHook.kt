@@ -4,7 +4,7 @@ import android.webkit.WebView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 
-/** Routes PW's ordinary HTTP downloads through the same native queue as Anna's Archive. */
+/** Bridges page-only Blob/data downloads; ordinary HTTP(S) downloads are handled by WebView. */
 private val PW_WEB_DOWNLOAD_HOOK = """
         (function() {
           if (window.__notepadPwDownloadHookInstalled) return;
@@ -151,13 +151,12 @@ private val PW_WEB_DOWNLOAD_HOOK = """
             if (!anchor) return;
             const href = anchor.href || '';
             const blobLike = href.startsWith('blob:') || href.startsWith('data:');
-            const explicitDownload = anchor.hasAttribute('download');
-            const downloadPopup = anchor.target === '_blank' && looksLikeDownload(href);
-            if (!blobLike && !explicitDownload && !downloadPopup && !looksLikeDownload(href)) return;
-            if (!blobLike && !/^https?:/i.test(href)) return;
+            // Keep HTTP(S) anchors under WebView's normal navigation/download handling.
+            // Blob/data URLs are page-only resources, so bridge those into the selected folder.
+            if (!blobLike) return;
             event.preventDefault();
             event.stopImmediatePropagation();
-            window.__notepadPwDownload(href, anchor.download || '', anchor.type || (looksLikeDownload(href) ? 'application/pdf' : ''));
+            window.__notepadPwDownload(href, anchor.download || '', anchor.type || 'application/octet-stream');
           }, true);
 
           // Do not fetch form responses inside the page: cross-origin/POST downloads often fail
@@ -165,14 +164,19 @@ private val PW_WEB_DOWNLOAD_HOOK = """
           // DownloadListener, which queues them through the same HTTP downloader as Pull from Web
           // (cookies, user agent, referrer, redirect handling, and progress).
 
-          window.open = function(url) {
+          const originalOpen = window.open.bind(window);
+          window.open = function(url, target, features) {
             if (typeof url === 'string' && (url.startsWith('blob:') || url.startsWith('data:'))) {
               window.__notepadPwDownload(url, 'pw-download.bin', 'application/octet-stream');
-            } else if (typeof url === 'string' && /^https?:/i.test(url) && looksLikeDownload(url)) {
-              window.__notepadPwDownload(url, '', 'application/pdf');
+              return null;
             }
-            // The embedded PW browser intentionally stays in one page; downloads are queued above.
-            return null;
+            if (typeof url === 'string' && /^https?:/i.test(url) && looksLikeDownload(url)) {
+              // Embedded browser uses a single page. Navigate there so WebView's native
+              // DownloadListener receives the real response and its actual headers/MIME type.
+              window.location.href = url;
+              return null;
+            }
+            return originalOpen(url, target, features);
           };
         })();
 """.trimIndent()
