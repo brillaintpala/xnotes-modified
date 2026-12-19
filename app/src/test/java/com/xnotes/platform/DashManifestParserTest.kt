@@ -10,11 +10,11 @@ class DashManifestParserTest {
         val mpd = """<MPD mediaPresentationDuration="PT4S">
             <Period>
               <AdaptationSet contentType="video" mimeType="video/mp4">
-                <Representation id="v-low" bandwidth="100"><SegmentTemplate timescale="1" duration="2" initialization="${'$'}RepresentationID-init.mp4" media="${'$'}RepresentationID-${'$'}Number%03d${'$'}.m4s"/></Representation>
-                <Representation id="v-high" bandwidth="500"><SegmentTemplate timescale="1" duration="2" initialization="${'$'}RepresentationID-init.mp4" media="${'$'}RepresentationID-${'$'}Number%03d${'$'}.m4s"/></Representation>
+                <Representation id="v-low" bandwidth="100"><SegmentTemplate timescale="1" duration="2" initialization="${'$'}RepresentationID${'$'}-init.mp4" media="${'$'}RepresentationID${'$'}-${'$'}Number%03d${'$'}.m4s"/></Representation>
+                <Representation id="v-high" bandwidth="500"><SegmentTemplate timescale="1" duration="2" initialization="${'$'}RepresentationID${'$'}-init.mp4" media="${'$'}RepresentationID${'$'}-${'$'}Number%03d${'$'}.m4s"/></Representation>
               </AdaptationSet>
               <AdaptationSet contentType="audio" mimeType="audio/mp4">
-                <Representation id="a1" bandwidth="80"><SegmentTemplate timescale="1" duration="2" initialization="${'$'}RepresentationID-init.mp4" media="${'$'}RepresentationID-${'$'}Time$.m4s"/></Representation>
+                <Representation id="a1" bandwidth="80"><SegmentTemplate timescale="1" duration="2" initialization="${'$'}RepresentationID${'$'}-init.mp4" media="${'$'}RepresentationID${'$'}-${'$'}Time$.m4s"/></Representation>
               </AdaptationSet>
             </Period>
           </MPD>""".trimIndent()
