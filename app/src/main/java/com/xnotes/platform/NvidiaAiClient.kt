@@ -42,6 +42,7 @@ object NvidiaAiClient {
     private const val KEY_API_CIPHER = "api_key_ciphertext"
     private const val KEY_API_IV = "api_key_iv"
     private const val KEY_API_LEGACY = "api_key"
+    private const val KEY_API_LOCKED = "api_key_locked_after_success"
     private const val API_KEY_ALIAS = "com.xnotes.nvidia.api-key"
     private const val KEY_MODEL = "model"
     private const val KEY_VISION_MODEL = "vision_model"
@@ -115,6 +116,9 @@ object NvidiaAiClient {
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val ciphertext = prefs.getString(KEY_API_CIPHER, null)
         if (ciphertext.isNullOrBlank()) {
+            // A lock without encrypted key material cannot lock a working credential; clear it
+            // before attempting legacy migration or allowing a replacement key to be entered.
+            if (prefs.getBoolean(KEY_API_LOCKED, false)) prefs.edit().remove(KEY_API_LOCKED).apply()
             // Migrate a key from earlier NVIDIA-enabled builds without keeping a plaintext copy.
             val legacy = prefs.getString(KEY_API_LEGACY, null).orEmpty().trim()
             if (legacy.isNotEmpty()) {
@@ -131,14 +135,24 @@ object NvidiaAiClient {
         }.getOrElse {
             // A restored preferences file can outlive its device-bound Keystore key; ask the user
             // to enter the key again rather than ever sending an unreadable or stale value.
-            prefs.edit().remove(KEY_API_CIPHER).remove(KEY_API_IV).apply()
+            prefs.edit().remove(KEY_API_CIPHER).remove(KEY_API_IV).remove(KEY_API_LOCKED).apply()
             ""
         }
     }
 
-    fun setApiKey(context: Context, key: String): Boolean {
+    fun isApiKeyLocked(context: Context): Boolean {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_API_LOCKED, false) && getApiKey(context).isNotEmpty()
+    }
+
+    fun setApiKey(context: Context, key: String): Boolean {
+        val app = context.applicationContext
+        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val clean = key.trim()
+        if (prefs.getBoolean(KEY_API_LOCKED, false)) {
+            // Once NVIDIA has accepted this key, it cannot be edited, replaced, or cleared in-app.
+            return clean == getApiKey(app) && clean.isNotEmpty()
+        }
         if (clean.isEmpty()) {
             prefs.edit().remove(KEY_API_CIPHER).remove(KEY_API_IV).remove(KEY_API_LEGACY).apply()
             return true
@@ -154,6 +168,13 @@ object NvidiaAiClient {
             prefs.edit().remove(KEY_API_CIPHER).remove(KEY_API_IV).remove(KEY_API_LEGACY).apply()
             false
         }
+    }
+
+    private fun markApiKeyWorking(context: Context, key: String) {
+        if (key.isBlank() || getApiKey(context) != key) return
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_API_LOCKED, true)
+            .apply()
     }
 
     private fun apiKeySecret(): SecretKey {
@@ -274,6 +295,7 @@ object NvidiaAiClient {
             val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             if (code !in 200..299) throw IOException("Could not fetch models (HTTP $code)")
             val data = JSONObject(body).optJSONArray("data") ?: JSONArray()
+            markApiKeyWorking(context, apiKey)
             val allIds = ArrayList<String>(data.length())
             for (i in 0 until data.length()) {
                 val id = data.optJSONObject(i)?.optString("id")?.trim().orEmpty()
@@ -444,6 +466,7 @@ object NvidiaAiClient {
                 val retryAfter = _usage.value.retryAfterSeconds
                 throw IOException(NvidiaSseParser.mapHttpError(code, model, retryAfter, bodyMsg))
             }
+            markApiKeyWorking(context, apiKey)
 
             onPhase(AiRequestPhase.THINKING)
             val parser = NvidiaSseParser()
@@ -545,6 +568,7 @@ object NvidiaAiClient {
             if (code !in 200..299) {
                 throw IOException("Image generation failed (HTTP $code). Try another image model in Settings.")
             }
+            markApiKeyWorking(context, apiKey)
             val root = JSONObject(body)
             val b64 = root.optJSONArray("artifacts")?.optJSONObject(0)?.optString("base64")
                 ?: root.optString("image")

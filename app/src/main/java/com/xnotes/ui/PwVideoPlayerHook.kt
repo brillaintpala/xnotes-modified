@@ -14,6 +14,7 @@ internal fun installPwVideoPlayerHook(webView: WebView) {
           let overlay = null;
           let playButton = null;
           let speedSelect = null;
+          let speedReadout = null;
 
           function makeButton(label, aria, action) {
             const button = document.createElement('button');
@@ -27,6 +28,16 @@ internal fun installPwVideoPlayerHook(webView: WebView) {
               if (currentVideo) action(currentVideo);
             });
             return button;
+          }
+
+          function updateSpeedReadout(video) {
+            if (speedReadout && video) speedReadout.textContent = Number(video.playbackRate).toFixed(1) + 'x';
+          }
+
+          function changeSpeed(video, delta) {
+            const next = Math.max(0.2, Math.round((Number(video.playbackRate) + delta) * 10) / 10);
+            video.playbackRate = next;
+            updateSpeedReadout(video);
           }
 
           function ensureOverlay() {
@@ -49,9 +60,13 @@ internal fun installPwVideoPlayerHook(webView: WebView) {
               const end = Number.isFinite(video.duration) ? video.duration : video.currentTime + 10;
               video.currentTime = Math.min(end, video.currentTime + 10);
             }));
+            const slowerButton = makeButton('▼', 'Decrease playback speed by 0.2x', function(video) { changeSpeed(video, -0.2); });
+            slowerButton.style.minWidth = '32px';
+            slowerButton.style.padding = '0 5px';
+            overlay.appendChild(slowerButton);
             speedSelect = document.createElement('select');
             speedSelect.setAttribute('aria-label', 'Playback speed');
-            speedSelect.style.cssText = 'height:40px;min-width:76px;padding:0 7px;border:1px solid #ffffff55;border-radius:8px;background:#222;color:#fff;font:600 14px sans-serif;';
+            speedSelect.style.cssText = 'height:40px;min-width:66px;padding:0 5px;border:1px solid #ffffff55;border-radius:8px;background:#222;color:#fff;font:600 13px sans-serif;';
             speeds.forEach(function(speed) {
               const option = document.createElement('option');
               option.value = String(speed);
@@ -61,9 +76,20 @@ internal fun installPwVideoPlayerHook(webView: WebView) {
             speedSelect.value = '1';
             speedSelect.addEventListener('change', function(event) {
               event.stopPropagation();
-              if (currentVideo) currentVideo.playbackRate = Number(speedSelect.value);
+              if (currentVideo) {
+                currentVideo.playbackRate = Number(speedSelect.value);
+                updateSpeedReadout(currentVideo);
+              }
             });
             overlay.appendChild(speedSelect);
+            speedReadout = document.createElement('span');
+            speedReadout.setAttribute('aria-label', 'Current playback speed');
+            speedReadout.style.cssText = 'min-width:42px;color:#fff;font:600 13px sans-serif;text-align:center;';
+            overlay.appendChild(speedReadout);
+            const fasterButton = makeButton('▲', 'Increase playback speed by 0.2x', function(video) { changeSpeed(video, 0.2); });
+            fasterButton.style.minWidth = '32px';
+            fasterButton.style.padding = '0 5px';
+            overlay.appendChild(fasterButton);
             (document.body || document.documentElement).appendChild(overlay);
           }
 
@@ -80,7 +106,8 @@ internal fun installPwVideoPlayerHook(webView: WebView) {
             currentVideo = video;
             video.controls = false;
             video.setAttribute('playsinline', '');
-            speedSelect.value = String(speeds.includes(video.playbackRate) ? video.playbackRate : 1);
+            if (speeds.includes(video.playbackRate)) speedSelect.value = String(video.playbackRate);
+            updateSpeedReadout(video);
             updatePlayButton();
             positionOverlay();
           }
@@ -114,12 +141,12 @@ internal fun installPwVideoPlayerHook(webView: WebView) {
             video.addEventListener('ended', function() { if (currentVideo === video) updatePlayButton(); });
             video.addEventListener('ratechange', function() {
               if (currentVideo === video && speedSelect) {
-                speedSelect.value = String(speeds.includes(video.playbackRate) ? video.playbackRate : 1);
+                if (speeds.includes(video.playbackRate)) speedSelect.value = String(video.playbackRate);
+                updateSpeedReadout(video);
               }
             });
             video.addEventListener('click', function() { showVideo(video); });
             video.addEventListener('loadedmetadata', function() {
-              if (video.playbackRate !== 1 && !speeds.includes(video.playbackRate)) video.playbackRate = 1;
               if (!video.paused) showVideo(video);
             });
             if (!video.paused) showVideo(video);

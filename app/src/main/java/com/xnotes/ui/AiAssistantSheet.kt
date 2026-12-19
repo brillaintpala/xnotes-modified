@@ -167,6 +167,7 @@ fun AiAssistantSheet(
     val supportsReasoning = remember(selectedTextModel) { NvidiaAiClient.supportsReasoning(selectedTextModel) }
 
     var apiKeyDraft by remember { mutableStateOf(NvidiaAiClient.getApiKey(context)) }
+    var apiKeyLocked by remember { mutableStateOf(NvidiaAiClient.isApiKeyLocked(context)) }
     var showKey by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
@@ -209,6 +210,7 @@ fun AiAssistantSheet(
                 val (tModels, vModels) = NvidiaAiClient.refreshModels(context)
                 textModels = tModels
                 visionModels = vModels
+                apiKeyLocked = NvidiaAiClient.isApiKeyLocked(context)
                 selectedTextModel = NvidiaAiClient.getModel(context)
                 selectedVisionModel = NvidiaAiClient.getVisionModel(context)
                 modelRefreshNote = "Live · ${tModels.size} active models (${vModels.size} vision)"
@@ -318,7 +320,13 @@ fun AiAssistantSheet(
                             modifier = Modifier.size(20.dp),
                         )
                     }
-                    IconButton(onClick = { view = if (view == AiSheetView.SETTINGS) AiSheetView.CHAT else AiSheetView.SETTINGS }) {
+                    IconButton(onClick = {
+                        if (view == AiSheetView.SETTINGS) view = AiSheetView.CHAT else {
+                            apiKeyDraft = NvidiaAiClient.getApiKey(context)
+                            apiKeyLocked = NvidiaAiClient.isApiKeyLocked(context)
+                            view = AiSheetView.SETTINGS
+                        }
+                    }) {
                         Icon(
                             XnotesIcons.sliders,
                             contentDescription = "AI Settings",
@@ -343,32 +351,42 @@ fun AiAssistantSheet(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text(
-                                text = "Paste your NVIDIA API key from build.nvidia.com (starts with nvapi-). The key is encrypted with Android Keystore and saved on this device. AI is optional: when you choose Ask AI or Send, the selected text, prompt, or image is sent to NVIDIA over the internet; your notes are not sent unless you choose that action.",
+                                text = if (apiKeyLocked) "Your verified NVIDIA API key is secured with Android Keystore. AI is optional: when you choose Ask AI or Send, the selected text, prompt, or image is sent to NVIDIA over the internet; your notes are not sent unless you choose that action." else "Paste your NVIDIA API key from build.nvidia.com (starts with nvapi-). The key is encrypted with Android Keystore and saved on this device. AI is optional: when you choose Ask AI or Send, the selected text, prompt, or image is sent to NVIDIA over the internet; your notes are not sent unless you choose that action.",
                                 color = mutedColor,
                                 fontSize = 12.sp,
                                 lineHeight = 17.sp,
                             )
-                            OutlinedTextField(
-                                value = apiKeyDraft,
-                                onValueChange = { apiKeyDraft = it },
-                                label = { Text("NVIDIA API Key (nvapi-...)") },
-                                singleLine = true,
-                                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    IconButton(onClick = { showKey = !showKey }) {
-                                        Icon(XnotesIcons.eye, contentDescription = "Toggle visibility", tint = mutedColor, modifier = Modifier.size(18.dp))
-                                    }
-                                },
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = textColor,
-                                    unfocusedTextColor = textColor,
-                                    focusedBorderColor = accent,
-                                    unfocusedBorderColor = borderColor,
-                                    focusedLabelColor = accent,
-                                    unfocusedLabelColor = mutedColor,
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            if (apiKeyLocked) {
+                                Text(
+                                    text = "API key verified and locked. For security, it cannot be changed or removed in this app.",
+                                    color = accent,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                )
+                            } else {
+                                OutlinedTextField(
+                                    value = apiKeyDraft,
+                                    onValueChange = { apiKeyDraft = it },
+                                    label = { Text("NVIDIA API Key (nvapi-...)") },
+                                    singleLine = true,
+                                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                    trailingIcon = {
+                                        IconButton(onClick = { showKey = !showKey }) {
+                                            Icon(XnotesIcons.eye, contentDescription = "Toggle visibility", tint = mutedColor, modifier = Modifier.size(18.dp))
+                                        }
+                                    },
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = textColor,
+                                        unfocusedTextColor = textColor,
+                                        focusedBorderColor = accent,
+                                        unfocusedBorderColor = borderColor,
+                                        focusedLabelColor = accent,
+                                        unfocusedLabelColor = mutedColor,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -469,7 +487,7 @@ fun AiAssistantSheet(
                             Spacer(Modifier.height(4.dp))
                             Button(
                                 onClick = {
-                                    if (!NvidiaAiClient.setApiKey(context, apiKeyDraft)) {
+                                    if (!apiKeyLocked && !NvidiaAiClient.setApiKey(context, apiKeyDraft)) {
                                         Toast.makeText(context, "Could not securely save the API key on this device.", Toast.LENGTH_LONG).show()
                                     } else {
                                         NvidiaAiClient.setModel(context, selectedTextModel)

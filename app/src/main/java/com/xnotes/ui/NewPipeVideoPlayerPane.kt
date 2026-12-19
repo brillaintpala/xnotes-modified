@@ -598,7 +598,7 @@ private fun NativeNewPipePlayer(
     var isLocked by remember { mutableStateOf(false) }
     var isLooping by remember { mutableStateOf(false) }
     var resizeMode by remember { mutableStateOf(VideoResizeMode.FIT) }
-    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var playbackSpeed by remember { mutableStateOf(1.0) }
     var showSpeedMenu by remember { mutableStateOf(false) }
 
     // Gesture HUD state
@@ -687,17 +687,28 @@ private fun NativeNewPipePlayer(
         }
     }
 
-    fun applySpeed(speed: Float) {
+    fun applySpeed(speed: Double) {
+        if (!speed.isFinite() || speed <= 0.0) return
         playbackSpeed = speed
         val mp = mediaPlayer ?: return
         if (!isPrepared) return
+        val playerSpeed = speed.toFloat()
+        if (!playerSpeed.isFinite() || playerSpeed <= 0f) {
+            errorMessage = "The device cannot represent ${speed}x playback speed."
+            return
+        }
         runCatching {
             val params: PlaybackParams = mp.playbackParams
-            params.speed = speed
+            params.speed = playerSpeed
             mp.playbackParams = params
         }.onFailure {
             errorMessage = "This device cannot apply ${speed}x playback speed to this stream."
         }
+    }
+
+    fun adjustSpeed(delta: Double) {
+        val adjusted = (playbackSpeed + delta).coerceAtLeast(0.2)
+        applySpeed(kotlin.math.round(adjusted * 10.0) / 10.0)
     }
 
     Box(
@@ -950,8 +961,9 @@ private fun NativeNewPipePlayer(
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(6.dp))
+                    PlayerPillButton("▼") { adjustSpeed(-0.2) }
                     Box {
-                        PlayerPillButton("${playbackSpeed}x") { showSpeedMenu = true }
+                        PlayerPillButton("${String.format(Locale.US, "%.1f", playbackSpeed)}x") { showSpeedMenu = true }
                         DropdownMenu(
                             expanded = showSpeedMenu,
                             onDismissRequest = { showSpeedMenu = false },
@@ -960,13 +972,15 @@ private fun NativeNewPipePlayer(
                                 DropdownMenuItem(
                                     text = { Text("${spd}x") },
                                     onClick = {
-                                        applySpeed(spd)
+                                        applySpeed(spd.toDouble())
                                         showSpeedMenu = false
                                     },
                                 )
                             }
                         }
                     }
+                    Spacer(Modifier.width(4.dp))
+                    PlayerPillButton("▲") { adjustSpeed(0.2) }
                     Spacer(Modifier.width(6.dp))
                     PlayerPillButton(resizeMode.label) {
                         val all = VideoResizeMode.entries
