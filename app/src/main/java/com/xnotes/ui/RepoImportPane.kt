@@ -871,7 +871,6 @@ private fun PWBrowserTab(
             }
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
-                update = { it.visibility = if (visible && !showPwVideoPlayer) View.VISIBLE else View.GONE },
                 factory = { ctx ->
                     FrameLayout(ctx).apply {
                         visibility = if (visible && !showPwVideoPlayer) View.VISIBLE else View.GONE
@@ -1058,8 +1057,8 @@ private fun PWBrowserTab(
                 },
                 update = { frame ->
                     if (host !== frame) host = frame
-                    frame.visibility = if (visible) View.VISIBLE else View.GONE
-                    if (customView == null) browser?.visibility = if (visible) View.VISIBLE else View.GONE
+                    frame.visibility = if (visible && !showPwVideoPlayer) View.VISIBLE else View.GONE
+                    if (customView == null) browser?.visibility = if (visible && !showPwVideoPlayer) View.VISIBLE else View.GONE
                 },
                 onRelease = { frame ->
                     browser?.let { page ->
