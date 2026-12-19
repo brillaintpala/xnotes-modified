@@ -151,12 +151,24 @@ private val PW_WEB_DOWNLOAD_HOOK = """
             if (!anchor) return;
             const href = anchor.href || '';
             const blobLike = href.startsWith('blob:') || href.startsWith('data:');
-            // Keep HTTP(S) anchors under WebView's normal navigation/download handling.
             // Blob/data URLs are page-only resources, so bridge those into the selected folder.
-            if (!blobLike) return;
-            event.preventDefault();
-            event.stopImmediatePropagation();
-            window.__notepadPwDownload(href, anchor.download || '', anchor.type || 'application/octet-stream');
+            if (blobLike) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              window.__notepadPwDownload(href, anchor.download || '', anchor.type || 'application/octet-stream');
+              return;
+            }
+            // The embedded browser has one WebView and rejects popup windows. Re-home explicit
+            // downloads and likely download links into that WebView so its native DownloadListener
+            // can inspect the actual response instead of guessing MIME types from the URL.
+            if (anchor.target === '_blank' && (anchor.hasAttribute('download') || looksLikeDownload(href))) {
+              let resolved;
+              try { resolved = new URL(href, document.location.href); } catch (_) { return; }
+              if (!/^https?:$/i.test(resolved.protocol)) return;
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              window.location.href = resolved.href;
+            }
           }, true);
 
           // Do not fetch form responses inside the page: cross-origin/POST downloads often fail
@@ -170,11 +182,15 @@ private val PW_WEB_DOWNLOAD_HOOK = """
               window.__notepadPwDownload(url, 'pw-download.bin', 'application/octet-stream');
               return null;
             }
-            if (typeof url === 'string' && /^https?:/i.test(url) && looksLikeDownload(url)) {
-              // Embedded browser uses a single page. Navigate there so WebView's native
-              // DownloadListener receives the real response and its actual headers/MIME type.
-              window.location.href = url;
-              return null;
+            if (typeof url === 'string' && looksLikeDownload(url)) {
+              let resolved;
+              try { resolved = new URL(url, document.location.href); } catch (_) { resolved = null; }
+              if (resolved && /^https?:$/i.test(resolved.protocol)) {
+                // Embedded browser uses a single page. Navigate there so WebView's native
+                // DownloadListener receives the real response and its actual headers/MIME type.
+                window.location.href = resolved.href;
+                return null;
+              }
             }
             return originalOpen(url, target, features);
           };
