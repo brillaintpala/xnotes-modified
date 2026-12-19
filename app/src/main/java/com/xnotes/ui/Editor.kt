@@ -5479,7 +5479,10 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
                 val pick = VersionPick(several = items.size > 1)
                 for (item in items) {
                     if (importCancelled.get()) break
-                    if (asPdf && isUnderTree(item.uri, treeUri)) {
+                    if (item.markdown) {
+                        val markdown = readMarkdown(item.uri)
+                        if (markdown != null && createMarkdownNoteFile(treeUri, parentDocId, item.defaultName, markdown) != null) done++
+                    } else if (asPdf && isUnderTree(item.uri, treeUri)) {
                         done++ // already a PDF in the folder: there is nothing to copy
                     } else {
                         val staged = runCatching {

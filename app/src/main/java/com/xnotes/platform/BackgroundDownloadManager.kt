@@ -38,6 +38,8 @@ data class DownloadItem(
     val file: File? = null,
     /** Content URI of the copy saved into the user's SAF-granted folder, when one was requested. */
     val savedUri: String? = null,
+    /** SAF staging document in the selected folder, deleted or renamed when a job completes. */
+    val temporaryUri: String? = null,
     val error: String? = null,
     val imported: Boolean = false,
 ) {
@@ -60,18 +62,18 @@ object BackgroundDownloadManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val semaphore = Semaphore(MAX_PARALLEL)
     private val jobs = ConcurrentHashMap<String, Job>()
-    private data class SafCopy(val uri: String, val fileName: String)
     private data class BlobSession(
         val app: Context,
-        val target: File,
-        val temp: File,
-        val output: java.io.FileOutputStream,
+        val temporaryUri: Uri,
+        val fileName: String,
+        val output: java.io.OutputStream,
         val mimeType: String?,
-        val destinationTreeUri: String?,
+        val destinationTreeUri: String,
         var bytes: Long = 0L,
         var lastUpdateMs: Long = 0L,
     )
     private val blobSessions = ConcurrentHashMap<String, BlobSession>()
+    private val treeLocks = ConcurrentHashMap<String, Any>()
     private val initLock = Any()
     @Volatile private var appContext: Context? = null
     private var loadedFromDisk = false
@@ -101,6 +103,10 @@ object BackgroundDownloadManager {
                     val path = obj.optString("file").takeIf { it.isNotBlank() && it != "null" }
                     val localFile = path?.let(::File)?.takeIf { it.isFile && it.exists() }
                     val uri = obj.optString("savedUri").takeIf { it.isNotBlank() && it != "null" }
+                    val temporaryUri = obj.optString("temporaryUri").takeIf { it.isNotBlank() && it != "null" }
+                    if (interrupted && temporaryUri != null) {
+                        runCatching { DocumentsContract.deleteDocument(app.contentResolver, Uri.parse(temporaryUri)) }
+                    }
                     val recoveredFinishedFile = interrupted && (localFile != null || uri != null)
                     add(
                         DownloadItem(
@@ -116,6 +122,7 @@ object BackgroundDownloadManager {
                             totalBytes = if (recoveredFinishedFile) localFile?.length() ?: obj.optLong("totalBytes", -1L) else obj.optLong("totalBytes", -1L),
                             file = localFile,
                             savedUri = uri,
+                            temporaryUri = null,
                             error = when {
                                 recoveredFinishedFile -> null
                                 interrupted -> "Interrupted when the app was closed"
@@ -184,6 +191,7 @@ object BackgroundDownloadManager {
                 put("totalBytes", item.totalBytes)
                 put("file", item.file?.absolutePath ?: JSONObject.NULL)
                 put("savedUri", item.savedUri ?: JSONObject.NULL)
+                put("temporaryUri", item.temporaryUri ?: JSONObject.NULL)
                 put("error", item.error ?: JSONObject.NULL)
                 put("imported", item.imported)
             })
@@ -208,8 +216,13 @@ object BackgroundDownloadManager {
         val id = UUID.randomUUID().toString()
         val initialName = sanitizeFileName(
             suggestedFileName?.takeIf { it.isNotBlank() }
-                ?: URLUtil.guessFileName(url, null, mimeType ?: "application/pdf")
+                ?: URLUtil.guessFileName(url, null, mimeType)
         )
+        if (destinationTreeUri.isNullOrBlank()) {
+            _items.update { listOf(DownloadItem(id, initialName, url, DownloadStatus.FAILED, error = "Choose a download folder from the Home tab first.") ) + it }
+            persistItems()
+            return id
+        }
         val item = DownloadItem(
             id = id,
             fileName = initialName,
@@ -229,7 +242,7 @@ object BackgroundDownloadManager {
                 // Removed by user
             } catch (e: Exception) {
                 updateItem(id) {
-                    it.copy(status = DownloadStatus.FAILED, error = e.message ?: "Download failed")
+                    it.copy(status = DownloadStatus.FAILED, error = e.message ?: "Download failed", temporaryUri = null)
                 }
             } finally {
                 jobs.remove(id)
@@ -269,27 +282,29 @@ object BackgroundDownloadManager {
         val app = context.applicationContext
         initialize(app)
         val id = UUID.randomUUID().toString()
+        val name = sanitizeFileName(suggestedFileName.ifBlank { "download_${System.currentTimeMillis()}" })
+        if (destinationTreeUri.isNullOrBlank()) {
+            _items.update { listOf(DownloadItem(id, name, "blob:pw-live", DownloadStatus.FAILED, error = "Choose a download folder from the Home tab first.")) + it }
+            persistItems()
+            return ""
+        }
         return runCatching {
-            val dir = downloadsDir(app)
-            val name = sanitizeFileName(suggestedFileName.ifBlank { "download_${System.currentTimeMillis()}" })
-            val target = uniqueFile(dir, name)
-            val temp = File(dir, ".$id.part")
-            val output = temp.outputStream()
-            blobSessions[id] = BlobSession(app, target, temp, output, mimeType, destinationTreeUri)
+            val temporary = createTemporaryDocument(app, destinationTreeUri, id, name, mimeType)
+            val output = app.contentResolver.openOutputStream(temporary, "w")
+                ?: throw IOException("The selected folder refused the download")
+            blobSessions[id] = BlobSession(app, temporary, name, output, mimeType, destinationTreeUri)
             _items.update {
-                listOf(
-                    DownloadItem(
-                        id = id,
-                        fileName = target.name,
-                        url = "blob:pw-live",
-                        status = DownloadStatus.DOWNLOADING,
-                    ),
-                ) + it
+                listOf(DownloadItem(id, name, "blob:pw-live", DownloadStatus.DOWNLOADING, temporaryUri = temporary.toString())) + it
             }
             persistItems()
             syncService(app)
             id
-        }.getOrElse { "" }
+        }.getOrElse { error ->
+            _items.update { listOf(DownloadItem(id, name, "blob:pw-live", DownloadStatus.FAILED, error = error.message ?: "Could not create file in selected folder")) + it }
+            persistItems()
+            syncService(app)
+            ""
+        }
     }
 
     /** Append one Base64-encoded chunk from the PW page's Blob stream. */
@@ -321,30 +336,25 @@ object BackgroundDownloadManager {
         val session = blobSessions.remove(id) ?: return false
         return runCatching {
             synchronized(session) { session.output.use { it.flush() } }
-            if (!session.temp.renameTo(session.target)) {
-                session.temp.copyTo(session.target, overwrite = true)
-                session.temp.delete()
-            }
-            updateItem(id) { it.copy(file = session.target, bytesDownloaded = session.target.length()) }
-            val savedCopy = session.destinationTreeUri?.let {
-                copyFileToGrantedTree(session.app, session.target, it, session.target.name, session.mimeType)
-            }
+            val saved = finalizeTemporaryDocument(
+                session.app, session.destinationTreeUri, session.temporaryUri, session.fileName, session.mimeType,
+            )
             updateItem(id) {
                 it.copy(
-                    fileName = savedCopy?.fileName ?: session.target.name,
+                    fileName = saved.second,
                     status = DownloadStatus.DONE,
-                    bytesDownloaded = session.target.length(),
-                    totalBytes = session.target.length(),
-                    file = session.target,
-                    savedUri = savedCopy?.uri,
+                    bytesDownloaded = session.bytes,
+                    totalBytes = session.bytes,
+                    savedUri = saved.first.toString(),
+                    temporaryUri = null,
                 )
             }
             syncService(session.app)
             true
         }.getOrElse { error ->
-            session.temp.delete()
+            runCatching { DocumentsContract.deleteDocument(session.app.contentResolver, session.temporaryUri) }
             val reason = error.message ?: "Could not finish the web download"
-            updateItem(id) { item -> item.copy(status = DownloadStatus.FAILED, error = reason, file = session.target.takeIf { it.exists() }) }
+            updateItem(id) { it.copy(status = DownloadStatus.FAILED, error = reason, savedUri = null, temporaryUri = null, file = null) }
             syncService(session.app)
             false
         }
@@ -354,8 +364,8 @@ object BackgroundDownloadManager {
         val session = blobSessions.remove(id)
         if (session != null) {
             runCatching { synchronized(session) { session.output.close() } }
-            session.temp.delete()
-            updateItem(id) { it.copy(status = DownloadStatus.FAILED, error = reason) }
+            runCatching { DocumentsContract.deleteDocument(session.app.contentResolver, session.temporaryUri) }
+            updateItem(id) { it.copy(status = DownloadStatus.FAILED, error = reason, temporaryUri = null) }
             syncService(session.app)
         }
     }
@@ -371,11 +381,14 @@ object BackgroundDownloadManager {
         mimeType: String?,
         destinationTreeUri: String?,
     ) {
+        val treeUri = destinationTreeUri?.takeIf { it.isNotBlank() }
+            ?: throw IOException("Choose a download folder from the Home tab first.")
         updateItem(id) { it.copy(status = DownloadStatus.DOWNLOADING, error = null) }
         syncService(app)
 
         var currentUrl = url
         var redirects = 0
+        val original = URL(url)
         var conn: HttpURLConnection
         while (true) {
             conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
@@ -384,14 +397,21 @@ object BackgroundDownloadManager {
                 readTimeout = READ_TIMEOUT_MS
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", userAgent ?: "Mozilla/5.0 (Android) Notepad")
-                if (!cookies.isNullOrBlank()) setRequestProperty("Cookie", cookies)
-                headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                val current = URL(currentUrl)
+                val sameOriginAsOriginal = current.protocol.equals(original.protocol, true) && current.host.equals(original.host, true) && current.port == original.port
+                val webCookies = runCatching { android.webkit.CookieManager.getInstance().getCookie(currentUrl) }.getOrNull()
+                val requestCookies = webCookies?.takeIf { it.isNotBlank() } ?: cookies?.takeIf { sameOriginAsOriginal }
+                if (!requestCookies.isNullOrBlank()) setRequestProperty("Cookie", requestCookies)
+                headers.forEach { (key, value) ->
+                    val sensitive = key.equals("Authorization", true) || key.equals("Origin", true)
+                    if (!sensitive || sameOriginAsOriginal) setRequestProperty(key, value)
+                }
             }
             val code = conn.responseCode
             if (code in 300..399) {
                 val loc = conn.getHeaderField("Location")
                 conn.disconnect()
-                if (loc.isNullOrBlank() || redirects >= 8) {
+                if (loc.isNullOrBlank() || redirects >= 12) {
                     throw IOException("Too many redirects (HTTP $code)")
                 }
                 currentUrl = URL(URL(currentUrl), loc).toString()
@@ -399,110 +419,134 @@ object BackgroundDownloadManager {
                 continue
             }
             if (code !in 200..299) {
+                val message = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText().take(256) } }.getOrNull()
                 conn.disconnect()
-                throw IOException("HTTP $code")
+                throw IOException("HTTP $code${message?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""}")
             }
             break
         }
 
+        var temporaryUri: Uri? = null
         try {
             val disposition = conn.getHeaderField("Content-Disposition")
             val contentType = conn.contentType
             val resolvedName = sanitizeFileName(
-                if (!disposition.isNullOrBlank()) {
-                    URLUtil.guessFileName(currentUrl, disposition, contentType)
-                } else {
-                    initialName
-                }
+                if (!disposition.isNullOrBlank()) URLUtil.guessFileName(currentUrl, disposition, contentType)
+                else initialName,
             )
             val total = conn.contentLengthLong
-            val dir = downloadsDir(app)
-            val target = uniqueFile(dir, resolvedName)
-            val temp = File(dir, "${target.name}.part")
-
-            updateItem(id) { it.copy(fileName = target.name, totalBytes = total) }
+            val stagingUri = createTemporaryDocument(app, treeUri, id, resolvedName, contentType ?: mimeType)
+            temporaryUri = stagingUri
+            updateItem(id) { it.copy(fileName = resolvedName, totalBytes = total, temporaryUri = stagingUri.toString()) }
+            val output = app.contentResolver.openOutputStream(stagingUri, "w")
+                ?: throw IOException("The selected folder refused $resolvedName")
+            updateItem(id) { it.copy(fileName = resolvedName, totalBytes = total) }
 
             var downloaded = 0L
             var lastNotify = 0L
-            conn.inputStream.use { input ->
-                temp.outputStream().use { output ->
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        val read = input.read(buf)
-                        if (read < 0) break
-                        output.write(buf, 0, read)
-                        downloaded += read
-                        val now = System.currentTimeMillis()
-                        if (now - lastNotify >= 250L) {
-                            lastNotify = now
-                            updateItem(id) { it.copy(bytesDownloaded = downloaded, totalBytes = total) }
-                            syncService(app)
-                        }
+            conn.inputStream.use { input -> output.use { out ->
+                val buf = ByteArray(32 * 1024)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read < 0) break
+                    out.write(buf, 0, read)
+                    downloaded += read
+                    val now = System.currentTimeMillis()
+                    if (now - lastNotify >= 250L) {
+                        lastNotify = now
+                        updateItem(id) { it.copy(bytesDownloaded = downloaded, totalBytes = total) }
+                        syncService(app)
                     }
                 }
-            }
+                out.flush()
+            } }
 
-            if (!temp.renameTo(target)) {
-                temp.copyTo(target, overwrite = true)
-                temp.delete()
-            }
-            updateItem(id) { it.copy(fileName = target.name, totalBytes = total, file = target) }
-            val savedCopy = destinationTreeUri?.let {
-                copyFileToGrantedTree(app, target, it, target.name, contentType ?: mimeType)
-            }
-
+            val saved = finalizeTemporaryDocument(app, treeUri, stagingUri, resolvedName, contentType ?: mimeType)
+            temporaryUri = null
             updateItem(id) {
                 it.copy(
-                    fileName = savedCopy?.fileName ?: target.name,
+                    fileName = saved.second,
                     status = DownloadStatus.DONE,
-                    bytesDownloaded = target.length(),
-                    totalBytes = target.length(),
-                    file = target,
-                    savedUri = savedCopy?.uri,
+                    bytesDownloaded = downloaded,
+                    totalBytes = downloaded,
+                    file = null,
+                    savedUri = saved.first.toString(),
+                    temporaryUri = null,
                 )
             }
+        } catch (error: Exception) {
+            temporaryUri?.let { runCatching { DocumentsContract.deleteDocument(app.contentResolver, it) } }
+            throw error
         } finally {
             conn.disconnect()
         }
     }
 
-    private fun copyFileToGrantedTree(
+    private fun createTemporaryDocument(
         app: Context,
-        source: File,
         treeUriRaw: String,
+        id: String,
         suggestedName: String,
         mimeType: String?,
-    ): SafCopy {
+    ): Uri {
         val tree = Uri.parse(treeUriRaw)
         val rootId = DocumentsContract.getTreeDocumentId(tree)
         val parent = DocumentsContract.buildDocumentUriUsingTree(tree, rootId)
-        val existingNames = runCatching {
-            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, rootId)
-            app.contentResolver.query(
-                children,
-                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                val index = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                buildSet { while (index >= 0 && cursor.moveToNext()) add(cursor.getString(index).orEmpty().lowercase()) }
-            }.orEmpty()
-        }.getOrDefault(emptySet())
-        val name = uniqueName(suggestedName, existingNames)
+        val temporaryName = "xnotes-download-$id.part"
         val mime = mimeType?.substringBefore(';')?.takeIf { '/' in it } ?: "application/octet-stream"
-        val destination = runCatching {
-            DocumentsContract.createDocument(app.contentResolver, parent, mime, name)
-        }.getOrNull() ?: throw IOException("The selected Notepad folder could not create $name")
-        return try {
-            val output = app.contentResolver.openOutputStream(destination, "wt")
-                ?: throw IOException("The selected Notepad folder refused $name")
-            source.inputStream().use { input -> output.use { input.copyTo(it) } }
-            SafCopy(destination.toString(), name)
-        } catch (error: Exception) {
-            runCatching { DocumentsContract.deleteDocument(app.contentResolver, destination) }
-            throw IOException("Could not save $name to the selected Notepad folder: ${error.message ?: "storage error"}", error)
+        return DocumentsContract.createDocument(app.contentResolver, parent, mime, temporaryName)
+            ?: throw IOException("The selected folder could not create $suggestedName")
+    }
+
+    /** Rename the in-folder staging document, falling back to an in-folder stream copy for providers
+     * that do not implement rename. Download bytes never land in app-private storage. */
+    private fun finalizeTemporaryDocument(
+        app: Context,
+        treeUriRaw: String,
+        temporary: Uri,
+        requestedName: String,
+        mimeType: String?,
+    ): Pair<Uri, String> {
+        val lock = treeLocks.computeIfAbsent(treeUriRaw) { Any() }
+        return synchronized(lock) {
+            val tree = Uri.parse(treeUriRaw)
+            val rootId = DocumentsContract.getTreeDocumentId(tree)
+            val parent = DocumentsContract.buildDocumentUriUsingTree(tree, rootId)
+            val names = existingNames(app, tree, rootId)
+            val finalName = uniqueName(requestedName, names)
+            val renamed = runCatching {
+                DocumentsContract.renameDocument(app.contentResolver, temporary, finalName)
+            }.getOrNull()
+            if (renamed != null) return renamed to finalName
+
+            val mime = mimeType?.substringBefore(';')?.takeIf { '/' in it } ?: "application/octet-stream"
+            val destination = DocumentsContract.createDocument(app.contentResolver, parent, mime, finalName)
+                ?: throw IOException("The selected folder could not finalize $finalName")
+            try {
+                val input = app.contentResolver.openInputStream(temporary)
+                    ?: throw IOException("Could not read staged download")
+                val output = app.contentResolver.openOutputStream(destination, "w")
+                    ?: throw IOException("Could not write $finalName")
+                input.use { src -> output.use { dst -> src.copyTo(dst); dst.flush() } }
+                DocumentsContract.deleteDocument(app.contentResolver, temporary)
+                return destination to finalName
+            } catch (error: Exception) {
+                runCatching { DocumentsContract.deleteDocument(app.contentResolver, destination) }
+                throw error
+            }
         }
+    }
+
+    private fun existingNames(app: Context, tree: Uri, rootId: String): Set<String> {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, rootId)
+        return app.contentResolver.query(
+            children,
+            arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+            null, null, null,
+        )?.use { cursor ->
+            val index = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            buildSet { while (index >= 0 && cursor.moveToNext()) add(cursor.getString(index).orEmpty().lowercase()) }
+        }.orEmpty()
     }
 
     private fun uniqueName(name: String, existingLowercase: Set<String>): String {
@@ -564,11 +608,14 @@ object BackgroundDownloadManager {
         jobs.remove(id)?.cancel()
         blobSessions.remove(id)?.let { session ->
             runCatching { synchronized(session) { session.output.close() } }
-            session.temp.delete()
+            runCatching { DocumentsContract.deleteDocument(session.app.contentResolver, session.temporaryUri) }
         }
         val item = _items.value.firstOrNull { it.id == id }
         item?.file?.delete()
         item?.savedUri?.let { uri ->
+            runCatching { DocumentsContract.deleteDocument(context.contentResolver, Uri.parse(uri)) }
+        }
+        item?.temporaryUri?.let { uri ->
             runCatching { DocumentsContract.deleteDocument(context.contentResolver, Uri.parse(uri)) }
         }
         _items.update { list -> list.filterNot { it.id == id } }

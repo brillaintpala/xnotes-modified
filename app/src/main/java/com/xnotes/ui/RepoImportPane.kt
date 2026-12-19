@@ -204,9 +204,11 @@ internal fun RepoImportPane(
             }
             when (activeTab) {
                 RepoImportTab.GITHUB -> GitHubTab(
+                    destinationTreeUri = editor.browseRoot,
                     onDownloadsStarted = { activeTab = RepoImportTab.DOWNLOADS },
                 )
                 RepoImportTab.WEB -> PullFromWebTab(
+                    editor = editor,
                     onDownloadStarted = { /* stays in web view; top-right pill shows live progress */ },
                 )
                 RepoImportTab.PW -> Unit
@@ -254,6 +256,7 @@ private const val QUICK_REPO_JEE = "https://github.com/rishabnayakai28/IIT-JEE-M
 
 @Composable
 private fun GitHubTab(
+    destinationTreeUri: String?,
     onDownloadsStarted: () -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -498,7 +501,7 @@ private fun GitHubTab(
                                 statusText = "Starting background download for ${chosen.size} PDF(s)…"
                                 scope.launch {
                                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                        GitHubPdfImporter.enqueueSelected(context, res, chosen, panToken)
+                                        GitHubPdfImporter.enqueueSelected(context, res, chosen, panToken, destinationTreeUri)
                                     }
                                     queuing = false
                                     selectedPaths = emptySet()
@@ -590,6 +593,7 @@ private fun GitHubTab(
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun PullFromWebTab(
+    editor: Editor,
     onDownloadStarted: () -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -657,13 +661,16 @@ private fun PullFromWebTab(
                             if (looksLikeDownloadUrl(urlStr)) {
                                 val cookies = CookieManager.getInstance().getCookie(urlStr)
                                 val ua = view?.settings?.userAgentString
+                                val headers = view?.url?.takeIf { it.isNotBlank() }?.let { mapOf("Referer" to it) }.orEmpty()
                                 BackgroundDownloadManager.enqueueUrl(
                                     context = context,
                                     url = urlStr,
                                     cookies = cookies,
                                     userAgent = ua,
+                                    headers = headers,
+                                    destinationTreeUri = editor.browseRoot,
                                 )
-                                bannerMsg = "Background download started."
+                                bannerMsg = if (editor.browseRoot == null) "Choose a download folder on the Home tab first." else "Background download started; saving to the selected folder."
                                 onDownloadStarted()
                                 return true
                             }
@@ -675,15 +682,18 @@ private fun PullFromWebTab(
                     setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
                         val cookies = CookieManager.getInstance().getCookie(url)
                         val guessed = URLUtil.guessFileName(url, contentDisposition, mimetype)
+                        val headers = webViewRef?.url?.takeIf { it.isNotBlank() }?.let { mapOf("Referer" to it) }.orEmpty()
                         BackgroundDownloadManager.enqueueUrl(
                             context = context,
                             url = url,
                             suggestedFileName = guessed,
                             cookies = cookies,
                             userAgent = userAgent,
+                            headers = headers,
                             mimeType = mimetype,
+                            destinationTreeUri = editor.browseRoot,
                         )
-                        bannerMsg = "Downloading $guessed in background…"
+                        bannerMsg = if (editor.browseRoot == null) "Choose a download folder on the Home tab first." else "Downloading $guessed to the selected folder…"
                         onDownloadStarted()
                     }
 
@@ -697,7 +707,7 @@ private fun PullFromWebTab(
 
 private class PwBlobDownloadBridge(
     context: android.content.Context,
-    private val destinationTreeUri: String?,
+    private val destinationTreeUri: () -> String?,
     private val onSaved: (String) -> Unit,
 ) {
     private val appContext = context.applicationContext
@@ -707,8 +717,10 @@ private class PwBlobDownloadBridge(
     @android.webkit.JavascriptInterface
     fun begin(fileName: String?, mimeType: String?): String {
         val name = fileName?.takeIf { it.isNotBlank() } ?: "pw-download.bin"
-        val id = BackgroundDownloadManager.beginBlobDownload(appContext, name, mimeType, destinationTreeUri)
+        val destination = destinationTreeUri()
+        val id = BackgroundDownloadManager.beginBlobDownload(appContext, name, mimeType, destination)
         if (id.isNotBlank()) names[id] = name
+        else mainHandler.post { onSaved("Choose a download folder on the Home tab first") }
         return id
     }
 
@@ -724,11 +736,7 @@ private class PwBlobDownloadBridge(
         val target = url?.takeIf { runCatching { Uri.parse(it).scheme?.lowercase() in setOf("http", "https") }.getOrDefault(false) }
             ?: return ""
         val headers = buildMap {
-            if (!referer.isNullOrBlank()) {
-                put("Referer", referer)
-                runCatching { Uri.parse(referer).let { "${it.scheme}://${it.host}" } }
-                    .getOrNull()?.takeIf { it != "null://null" }?.let { put("Origin", it) }
-            }
+            if (!referer.isNullOrBlank()) put("Referer", referer)
             val extra = runCatching { org.json.JSONObject(headersJson ?: "{}") }.getOrNull()
             if (extra != null) {
                 val forbidden = setOf("cookie", "host", "content-length", "connection", "accept-encoding", "user-agent", "origin", "referer")
@@ -743,6 +751,7 @@ private class PwBlobDownloadBridge(
             }
         }
         val name = fileName?.takeIf { it.isNotBlank() } ?: URLUtil.guessFileName(target, null, mimeType)
+        val destination = destinationTreeUri()
         val id = BackgroundDownloadManager.enqueueUrl(
             context = appContext,
             url = target,
@@ -751,9 +760,11 @@ private class PwBlobDownloadBridge(
             cookies = CookieManager.getInstance().getCookie(target),
             userAgent = userAgent,
             mimeType = mimeType,
-            destinationTreeUri = destinationTreeUri,
+            destinationTreeUri = destination,
         )
-        mainHandler.post { onSaved("Queued $name; progress is in Downloads") }
+        mainHandler.post {
+            onSaved(if (destination == null) "Choose a download folder on the Home tab first" else "Queued $name; saving to the selected folder")
+        }
         return id
     }
 
@@ -774,7 +785,7 @@ private class PwBlobDownloadBridge(
     fun finish(id: String): Boolean {
         val ok = BackgroundDownloadManager.finishBlobDownload(id)
         val name = names.remove(id) ?: "download"
-        if (ok) mainHandler.post { onSaved("Saved $name to Downloads") }
+        if (ok) mainHandler.post { onSaved("Saved $name to the selected folder") }
         return ok
     }
 
@@ -892,7 +903,7 @@ private fun PWBrowserTab(
                             settings.setSupportMultipleWindows(true)
                             settings.allowFileAccess = false
                             settings.allowContentAccess = true
-                            addJavascriptInterface(PwBlobDownloadBridge(ctx, editor.browseRoot) { message ->
+                            addJavascriptInterface(PwBlobDownloadBridge(ctx, { editor.browseRoot }) { message ->
                                 downloadNotice = message
                             }, PW_DOWNLOAD_BRIDGE_NAME)
                             settings.mediaPlaybackRequiresUserGesture = false
@@ -907,11 +918,7 @@ private fun PWBrowserTab(
                                     if (scheme in setOf("http", "https") && looksLikeDownloadUrl(url)) {
                                         val referer = view?.url
                                         val headers = buildMap {
-                                            if (!referer.isNullOrBlank()) {
-                                                put("Referer", referer)
-                                                runCatching { Uri.parse(referer).let { "${it.scheme}://${it.host}" } }
-                                                    .getOrNull()?.takeIf { it != "null://null" }?.let { put("Origin", it) }
-                                            }
+                                            if (!referer.isNullOrBlank()) put("Referer", referer)
                                         }
                                         BackgroundDownloadManager.enqueueUrl(
                                             context = context,
@@ -923,7 +930,7 @@ private fun PWBrowserTab(
                                             mimeType = "application/pdf",
                                             destinationTreeUri = editor.browseRoot,
                                         )
-                                        downloadNotice = "Downloading ${URLUtil.guessFileName(url, null, "application/pdf")}. Progress is in Downloads."
+                                        downloadNotice = if (editor.browseRoot == null) "Choose a download folder on the Home tab first." else "Downloading to the selected folder; progress is in Downloads."
                                         return true
                                     }
                                     // Keep ordinary pages in Notepad, but never hand unsafe schemes to WebView.
@@ -1030,11 +1037,7 @@ private fun PWBrowserTab(
                                 }
                                 val referer = browser?.url
                                 val headers = buildMap {
-                                    if (!referer.isNullOrBlank()) {
-                                        put("Referer", referer)
-                                        runCatching { Uri.parse(referer).let { "${it.scheme}://${it.host}" } }
-                                            .getOrNull()?.takeIf { it != "null://null" }?.let { put("Origin", it) }
-                                    }
+                                    if (!referer.isNullOrBlank()) put("Referer", referer)
                                 }
                                 BackgroundDownloadManager.enqueueUrl(
                                     context = context,
@@ -1046,7 +1049,7 @@ private fun PWBrowserTab(
                                     mimeType = mimeType,
                                     destinationTreeUri = editor.browseRoot,
                                 )
-                                downloadNotice = "Downloading $fileName. Progress is in Downloads."
+                                downloadNotice = if (editor.browseRoot == null) "Choose a download folder on the Home tab first." else "Downloading $fileName to the selected folder; progress is in Downloads."
                             }
                             val resumeUrl = currentPageUrl?.takeIf {
                                 Uri.parse(it).scheme?.lowercase() in setOf("http", "https")
@@ -1135,9 +1138,15 @@ private fun DownloadsTab(
     var renamingItem by remember { mutableStateOf<DownloadItem?>(null) }
     var renameText by remember { mutableStateOf("") }
 
-    val importableItems = downloads.filter {
-        (it.file?.isFile == true || !it.savedUri.isNullOrBlank()) && it.fileName.substringAfterLast('.', "").equals("pdf", ignoreCase = true)
+    fun canImportAsNote(item: DownloadItem): Boolean {
+        val extension = item.fileName.substringAfterLast('.', "").lowercase()
+        return (item.file?.isFile == true || !item.savedUri.isNullOrBlank()) &&
+            (extension == "pdf" || extension == "md" || extension == "markdown" || extension == "txt")
     }
+    fun isMarkdownNote(item: DownloadItem): Boolean =
+        item.fileName.substringAfterLast('.', "").lowercase() in setOf("md", "markdown", "txt")
+
+    val importableItems = downloads.filter(::canImportAsNote)
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         if (importableItems.isNotEmpty()) {
@@ -1147,13 +1156,12 @@ private fun DownloadsTab(
             ) {
                 Button(
                     onClick = {
-                        if (editor.browseRoot == null) editor.useInternalStorage()
                         val imports = importableItems.mapNotNull { item ->
                             val source = item.file?.takeIf { it.exists() }?.let { Uri.fromFile(it) }
                                 ?: item.savedUri?.let { Uri.parse(it) }
                                 ?: return@mapNotNull null
                             BackgroundDownloadManager.markImported(item.id)
-                            PendingImport(item.fileName.substringBeforeLast('.', item.fileName), source.toString())
+                            PendingImport(item.fileName.substringBeforeLast('.', item.fileName), source.toString(), markdown = isMarkdownNote(item))
                         }
                         if (imports.isNotEmpty()) {
                             editor.requestImports(imports)
@@ -1164,7 +1172,7 @@ private fun DownloadsTab(
                     colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccentColor),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("Open PDFs in Notepad (${importableItems.size})", fontWeight = FontWeight.SemiBold)
+                    Text("Import to Notepad (${importableItems.size})", fontWeight = FontWeight.SemiBold)
                 }
                 OutlinedButton(
                     onClick = { BackgroundDownloadManager.clearCompleted(context) },
@@ -1259,15 +1267,14 @@ private fun DownloadsTab(
                                     Spacer(Modifier.width(6.dp))
                                     Text("Rename", color = textColor, fontSize = 12.sp)
                                 }
-                                if (item.fileName.substringAfterLast('.', "").equals("pdf", ignoreCase = true)) Button(
+                                if (canImportAsNote(item)) Button(
                                     onClick = {
                                         val source = item.file?.takeIf { it.exists() }?.let { Uri.fromFile(it) }
                                             ?: item.savedUri?.let { Uri.parse(it) }
                                         if (source != null) {
-                                            if (editor.browseRoot == null) editor.useInternalStorage()
                                             BackgroundDownloadManager.markImported(item.id)
                                             editor.requestImports(
-                                                listOf(PendingImport(item.fileName.substringBeforeLast('.', item.fileName), source.toString()))
+                                                listOf(PendingImport(item.fileName.substringBeforeLast('.', item.fileName), source.toString(), markdown = isMarkdownNote(item)))
                                             )
                                             onImported()
                                         }
@@ -1277,7 +1284,7 @@ private fun DownloadsTab(
                                 ) {
                                     Icon(XnotesIcons.importDoc, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Open in Notepad", fontSize = 12.sp)
+                                    Text("Import to Notepad", fontSize = 12.sp)
                                 }
                             }
                         }
