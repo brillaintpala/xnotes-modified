@@ -21,7 +21,7 @@ internal fun installPwVideoPlayerHook(webView: WebView) {
             button.type = 'button';
             button.textContent = label;
             button.setAttribute('aria-label', aria);
-            button.style.cssText = 'height:40px;min-width:44px;padding:0 9px;border:1px solid #ffffff55;border-radius:8px;background:#222;color:#fff;font:600 14px sans-serif;cursor:pointer;touch-action:manipulation;';
+            button.style.cssText = 'height:40px;min-width:38px;padding:0 6px;border:1px solid #ffffff55;border-radius:8px;background:#222;color:#fff;font:600 14px sans-serif;cursor:pointer;touch-action:manipulation;';
             button.addEventListener('click', function(event) {
               event.preventDefault();
               event.stopPropagation();
@@ -45,7 +45,7 @@ internal fun installPwVideoPlayerHook(webView: WebView) {
             overlay = document.createElement('div');
             overlay.setAttribute('role', 'group');
             overlay.setAttribute('aria-label', 'Xnotes video controls');
-            overlay.style.cssText = 'position:fixed;z-index:2147483647;display:none;align-items:center;justify-content:center;gap:8px;padding:8px 10px;box-sizing:border-box;border-radius:12px;background:rgba(0,0,0,.78);box-shadow:0 2px 12px #0008;pointer-events:auto;';
+            overlay.style.cssText = 'position:fixed;z-index:2147483647;display:none;align-items:center;justify-content:center;flex-wrap:wrap;gap:4px;padding:5px 6px;box-sizing:border-box;border-radius:12px;background:rgba(0,0,0,.78);box-shadow:0 2px 12px #0008;pointer-events:auto;';
             overlay.addEventListener('pointerdown', function(event) { event.stopPropagation(); });
             overlay.appendChild(makeButton('−10', 'Back 10 seconds', function(video) {
               video.currentTime = Math.max(0, video.currentTime - 10);
@@ -66,7 +66,7 @@ internal fun installPwVideoPlayerHook(webView: WebView) {
             overlay.appendChild(slowerButton);
             speedSelect = document.createElement('select');
             speedSelect.setAttribute('aria-label', 'Playback speed');
-            speedSelect.style.cssText = 'height:40px;min-width:66px;padding:0 5px;border:1px solid #ffffff55;border-radius:8px;background:#222;color:#fff;font:600 13px sans-serif;';
+            speedSelect.style.cssText = 'height:40px;min-width:62px;padding:0 4px;border:1px solid #ffffff55;border-radius:8px;background:#222;color:#fff;font:600 12px sans-serif;';
             speeds.forEach(function(speed) {
               const option = document.createElement('option');
               option.value = String(speed);
@@ -81,15 +81,26 @@ internal fun installPwVideoPlayerHook(webView: WebView) {
                 updateSpeedReadout(currentVideo);
               }
             });
-            overlay.appendChild(speedSelect);
-            speedReadout = document.createElement('span');
-            speedReadout.setAttribute('aria-label', 'Current playback speed');
-            speedReadout.style.cssText = 'min-width:42px;color:#fff;font:600 13px sans-serif;text-align:center;';
-            overlay.appendChild(speedReadout);
             const fasterButton = makeButton('▲', 'Increase playback speed by 0.2x', function(video) { changeSpeed(video, 0.2); });
             fasterButton.style.minWidth = '32px';
             fasterButton.style.padding = '0 5px';
             overlay.appendChild(fasterButton);
+            overlay.appendChild(speedSelect);
+            const downloadButton = makeButton('↓', 'Download current video to selected folder', function(video) {
+              const source = video.currentSrc || video.src;
+              if (!source || typeof window.__notepadPwDownload !== 'function') {
+                if (window.NotepadPwDownloads) window.NotepadPwDownloads.recordFailure('PW video', 'Could not access this video download from the page.');
+                return;
+              }
+              window.__notepadPwDownload(source, '', 'application/octet-stream');
+            });
+            downloadButton.style.minWidth = '32px';
+            downloadButton.style.padding = '0 5px';
+            overlay.appendChild(downloadButton);
+            speedReadout = document.createElement('span');
+            speedReadout.setAttribute('aria-label', 'Current playback speed');
+            speedReadout.style.cssText = 'min-width:38px;color:#fff;font:600 12px sans-serif;text-align:center;';
+            overlay.appendChild(speedReadout);
             (document.body || document.documentElement).appendChild(overlay);
           }
 

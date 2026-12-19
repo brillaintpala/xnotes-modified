@@ -49,6 +49,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -603,6 +604,24 @@ private fun NativeNewPipePlayer(
     var resizeMode by remember { mutableStateOf(VideoResizeMode.FIT) }
     var playbackSpeed by remember { mutableStateOf(1.0) }
     var showSpeedMenu by remember { mutableStateOf(false) }
+    var trackedDownloadId by remember(video.uri) { mutableStateOf<String?>(null) }
+    val downloadItems by com.xnotes.platform.BackgroundDownloadManager.items.collectAsState()
+
+    LaunchedEffect(trackedDownloadId, downloadItems) {
+        val id = trackedDownloadId ?: return@LaunchedEffect
+        val item = downloadItems.firstOrNull { it.id == id } ?: return@LaunchedEffect
+        when (item.status) {
+            com.xnotes.platform.DownloadStatus.DONE -> {
+                Toast.makeText(context, "Saved ${item.fileName} to the selected folder.", Toast.LENGTH_LONG).show()
+                trackedDownloadId = null
+            }
+            com.xnotes.platform.DownloadStatus.FAILED -> {
+                Toast.makeText(context, "Download failed: ${item.error ?: "unknown error"}", Toast.LENGTH_LONG).show()
+                trackedDownloadId = null
+            }
+            else -> Unit
+        }
+    }
 
     // Gesture HUD state
     var seekHudText by remember { mutableStateOf<String?>(null) }
@@ -721,27 +740,23 @@ private fun NativeNewPipePlayer(
             Toast.makeText(context, "This video is already a local file.", Toast.LENGTH_SHORT).show()
             return
         }
-        val path = video.uri.encodedPath.orEmpty().lowercase(Locale.ROOT)
-        if (path.endsWith(".m3u8") || path.endsWith(".mpd")) {
-            Toast.makeText(context, "This is an adaptive streaming playlist. Download a direct video file URL instead.", Toast.LENGTH_LONG).show()
-            return
-        }
         val selectedFolder = destinationTreeUri?.takeIf { it.isNotBlank() }
         if (selectedFolder == null) {
             Toast.makeText(context, "Choose a download folder on the Home tab first.", Toast.LENGTH_LONG).show()
             return
         }
         val fileName = android.webkit.URLUtil.guessFileName(source, null, null).ifBlank { video.title }
-        com.xnotes.platform.BackgroundDownloadManager.enqueueUrl(
+        trackedDownloadId = com.xnotes.platform.BackgroundDownloadManager.enqueueUrl(
             context = context,
             url = source,
             suggestedFileName = fileName,
-            headers = emptyMap(),
+            headers = mapOf("Accept" to "video/*,application/octet-stream,*/*;q=0.8"),
             cookies = android.webkit.CookieManager.getInstance().getCookie(source),
+            userAgent = android.webkit.WebSettings.getDefaultUserAgent(context),
             mimeType = java.net.URLConnection.guessContentTypeFromName(fileName),
             destinationTreeUri = selectedFolder,
         )
-        Toast.makeText(context, "Video download queued in the selected folder. Progress is in Downloads.", Toast.LENGTH_LONG).show()
+        Toast.makeText(context, "Download requested. Saving to the selected folder…", Toast.LENGTH_SHORT).show()
     }
 
     Box(
@@ -994,27 +1009,6 @@ private fun NativeNewPipePlayer(
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(6.dp))
-                    PlayerPillButton("▼") { adjustSpeed(-0.2) }
-                    Box {
-                        PlayerPillButton("${String.format(Locale.US, "%.1f", playbackSpeed)}x") { showSpeedMenu = true }
-                        DropdownMenu(
-                            expanded = showSpeedMenu,
-                            onDismissRequest = { showSpeedMenu = false },
-                        ) {
-                            PLAYBACK_SPEEDS.forEach { spd ->
-                                DropdownMenuItem(
-                                    text = { Text("${spd}x") },
-                                    onClick = {
-                                        applySpeed(spd.toDouble())
-                                        showSpeedMenu = false
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    PlayerPillButton("▲") { adjustSpeed(0.2) }
-                    Spacer(Modifier.width(6.dp))
                     PlayerPillButton(resizeMode.label) {
                         val all = VideoResizeMode.entries
                         resizeMode = all[(resizeMode.ordinal + 1) % all.size]
@@ -1101,14 +1095,37 @@ private fun NativeNewPipePlayer(
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(formatDuration(positionMs), color = Color.White, fontSize = 12.sp)
+                        Spacer(Modifier.width(6.dp))
+                        Text(formatDuration(durationMs), color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+                        Spacer(Modifier.weight(1f))
+                        PlayerPillButton("▼") { adjustSpeed(-0.2) }
+                        Spacer(Modifier.width(4.dp))
+                        PlayerPillButton("▲") { adjustSpeed(0.2) }
                         if (video.uri.scheme?.lowercase(Locale.ROOT) in setOf("http", "https")) {
+                            Spacer(Modifier.width(4.dp))
                             PlayerPillButton("↓ Download") { downloadCurrentVideo() }
                         }
-                        Text(formatDuration(durationMs), color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+                        Spacer(Modifier.width(4.dp))
+                        Box {
+                            PlayerPillButton("${String.format(Locale.US, "%.1f", playbackSpeed)}x") { showSpeedMenu = true }
+                            DropdownMenu(
+                                expanded = showSpeedMenu,
+                                onDismissRequest = { showSpeedMenu = false },
+                            ) {
+                                PLAYBACK_SPEEDS.forEach { spd ->
+                                    DropdownMenuItem(
+                                        text = { Text("${spd}x") },
+                                        onClick = {
+                                            applySpeed(spd.toDouble())
+                                            showSpeedMenu = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
