@@ -61,12 +61,19 @@ private val PW_WEB_DOWNLOAD_HOOK = """
           function loadBlob(href) {
             if (typeof href === 'string' && href.startsWith('blob:')) {
               heldUrls.add(href);
-              const blob = blobByObjectUrl.get(href);
-              if (!blob) {
-                heldUrls.delete(href);
-                return Promise.reject(new Error('PW temporary file was not captured at document start. Reload the PW page and retry the download.'));
-              }
-              return Promise.resolve(blob).finally(function() {
+              const captured = blobByObjectUrl.get(href);
+              // If document-start capture missed a URL (for example it was created in another
+              // frame, before the hook initialized, or after the capture cache rolled over),
+              // try reading the still-live Blob URL from the page before declaring it lost.
+              const blobPromise = captured
+                ? Promise.resolve(captured)
+                : fetch(href).then(function(response) {
+                    if (!response.ok) throw new Error('HTTP ' + response.status);
+                    return response.blob();
+                  });
+              return blobPromise.catch(function(error) {
+                throw new Error('PW temporary Blob is no longer accessible. It may have expired or been revoked before capture: ' + String(error));
+              }).finally(function() {
                 heldUrls.delete(href);
                 if (pendingRevokes.delete(href)) {
                   blobByObjectUrl.delete(href);
