@@ -35,7 +35,16 @@ jobs:
         run: chmod +x gradlew
 
       - name: Run Unit Tests & Build Lite Release APK
-        run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
+        shell: bash
+        run: |
+          set +e
+          ./gradlew testDebugUnitTest assembleRelease --no-daemon --stacktrace > build-output.log 2>&1
+          result=$?
+          if [ "$result" -ne 0 ]; then
+            grep -E '(^e: |\.kt:[0-9]+:[0-9]+: error:|FAILURE:|What went wrong|Execution failed|Could not resolve|Could not find|HTTP 429|^> Task .* FAILED)' build-output.log | tail -n 25 | while IFS= read -r line; do echo "::error::$line"; done
+            tail -n 30 build-output.log | while IFS= read -r line; do echo "::error::$line"; done
+          fi
+          exit "$result"
 
       - name: Prepare Release APK
         run: cp app/build/outputs/apk/release/app-release.apk Notepad-Lite-com.zui.notes.apk
