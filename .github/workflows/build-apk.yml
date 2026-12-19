@@ -42,7 +42,19 @@ jobs:
           result=$?
           if [ "$result" -ne 0 ]; then
             grep -E '(^e: |\.kt:[0-9]+:[0-9]+: error:|FAILURE:|What went wrong|Execution failed|Could not resolve|Could not find|HTTP 429|^> Task .* FAILED|FAILED|Exception|AssertionError|Expected:|Actual:)' build-output.log | tail -n 100 | while IFS= read -r line; do echo "::error::$line"; done
-            find app/build/test-results -type f -name '*.xml' -print -exec sed -n '1,160p' {} \; 2>/dev/null | tail -n 200 | while IFS= read -r line; do echo "::error::$line"; done
+            python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          for report in glob.glob('app/build/test-results/**/*.xml', recursive=True):
+              try:
+                  root = ET.parse(report).getroot()
+              except Exception:
+                  continue
+              for case in root.iter('testcase'):
+                  for failure in list(case):
+                      if failure.tag in ('failure', 'error'):
+                          message = (failure.attrib.get('message', '') + ' ' + (failure.text or '')).replace('\n', ' ')[:1800]
+                          print(f"::error::Unit test {case.attrib.get('classname', '')}.{case.attrib.get('name', '')}: {message}")
+          PY
             tail -n 100 build-output.log | while IFS= read -r line; do echo "::error::$line"; done
           fi
           exit "$result"
