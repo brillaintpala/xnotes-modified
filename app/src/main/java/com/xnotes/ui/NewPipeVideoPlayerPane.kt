@@ -12,6 +12,7 @@ import android.provider.OpenableColumns
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.ViewGroup
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -291,6 +292,7 @@ internal fun NewPipeVideoPlayerTab(editor: Editor) {
     if (current != null) {
         NativeNewPipePlayer(
             video = current,
+            destinationTreeUri = treeUri,
             onClose = { activeVideo = null },
         )
         return
@@ -578,6 +580,7 @@ internal fun NewPipeVideoPlayerTab(editor: Editor) {
 @Composable
 private fun NativeNewPipePlayer(
     video: LocalVideoItem,
+    destinationTreeUri: String?,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -711,6 +714,36 @@ private fun NativeNewPipePlayer(
         applySpeed(kotlin.math.round(adjusted * 10.0) / 10.0)
     }
 
+    fun downloadCurrentVideo() {
+        val source = video.uri.toString()
+        val scheme = video.uri.scheme?.lowercase(Locale.ROOT)
+        if (scheme !in setOf("http", "https")) {
+            Toast.makeText(context, "This video is already a local file.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val path = video.uri.encodedPath.orEmpty().lowercase(Locale.ROOT)
+        if (path.endsWith(".m3u8") || path.endsWith(".mpd")) {
+            Toast.makeText(context, "This is an adaptive streaming playlist. Download a direct video file URL instead.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val selectedFolder = destinationTreeUri?.takeIf { it.isNotBlank() }
+        if (selectedFolder == null) {
+            Toast.makeText(context, "Choose a download folder on the Home tab first.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val fileName = android.webkit.URLUtil.guessFileName(source, null, null).ifBlank { video.title }
+        com.xnotes.platform.BackgroundDownloadManager.enqueueUrl(
+            context = context,
+            url = source,
+            suggestedFileName = fileName,
+            headers = emptyMap(),
+            cookies = android.webkit.CookieManager.getInstance().getCookie(source),
+            mimeType = java.net.URLConnection.guessContentTypeFromName(fileName),
+            destinationTreeUri = selectedFolder,
+        )
+        Toast.makeText(context, "Video download queued in the selected folder. Progress is in Downloads.", Toast.LENGTH_LONG).show()
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -793,10 +826,10 @@ private fun NativeNewPipePlayer(
                                             isPrepared = true
                                             prepared.isLooping = isLooping
                                             prepared.start()
-                                            if (playbackSpeed != 1.0f) {
+                                            if (playbackSpeed != 1.0) {
                                                 runCatching {
                                                     val params = prepared.playbackParams
-                                                    params.speed = playbackSpeed
+                                                    params.speed = playbackSpeed.toFloat()
                                                     prepared.playbackParams = params
                                                 }.onFailure {
                                                     errorMessage = "This device cannot apply ${playbackSpeed}x playback speed to this stream."
@@ -1069,8 +1102,12 @@ private fun NativeNewPipePlayer(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(formatDuration(positionMs), color = Color.White, fontSize = 12.sp)
+                        if (video.uri.scheme?.lowercase(Locale.ROOT) in setOf("http", "https")) {
+                            PlayerPillButton("↓ Download") { downloadCurrentVideo() }
+                        }
                         Text(formatDuration(durationMs), color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
                     }
                 }
