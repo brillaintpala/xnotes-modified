@@ -17,12 +17,22 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import javax.crypto.Cipher
+import javax.crypto.CipherInputStream
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -58,6 +68,18 @@ object BackgroundDownloadManager {
     private const val MAX_BLOB_DOWNLOAD_BYTES = 2L * 1024L * 1024L * 1024L
     private const val CONNECT_TIMEOUT_MS = 20_000
     private const val READ_TIMEOUT_MS = 120_000
+    private const val MAX_DOWNLOAD_ATTEMPTS = 3
+    private const val MAX_HLS_MANIFEST_BYTES = 4 * 1024 * 1024
+    private const val MAX_HLS_KEY_BYTES = 64
+    private const val MAX_HLS_VARIANTS = 64
+    private const val MAX_HLS_SEGMENTS = 100_000
+    private const val MAX_HLS_RETRY_DELAY_MS = 30_000L
+
+    private class DownloadHttpException(
+        val statusCode: Int,
+        val retryAfterMillis: Long?,
+        message: String,
+    ) : IOException(message)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val semaphore = Semaphore(MAX_PARALLEL)
@@ -383,13 +405,283 @@ object BackgroundDownloadManager {
     ) {
         val treeUri = destinationTreeUri?.takeIf { it.isNotBlank() }
             ?: throw IOException("Choose a download folder from the Home tab first.")
-        updateItem(id) { it.copy(status = DownloadStatus.DOWNLOADING, error = null) }
-        syncService(app)
+        if (isHlsUrl(url, mimeType)) {
+            performHlsWithRetries(app, id, url, initialName, headers, cookies, userAgent, treeUri)
+            return
+        }
+
+        var attempt = 0
+        while (true) {
+            attempt++
+            updateItem(id) {
+                it.copy(status = DownloadStatus.DOWNLOADING, bytesDownloaded = 0L, totalBytes = -1L, temporaryUri = null, error = null)
+            }
+            syncService(app)
+            try {
+                val conn = openDownloadConnection(url, headers, cookies, userAgent)
+                try {
+                    saveDownloadResponse(app, id, conn, initialName, mimeType, treeUri)
+                } finally {
+                    conn.disconnect()
+                }
+                return
+            } catch (error: Exception) {
+                if (attempt >= MAX_DOWNLOAD_ATTEMPTS || !isRetryableDownloadError(error)) throw error
+                val waitMs = retryDelay(error, attempt)
+                updateItem(id) { it.copy(error = "Connection interrupted; retrying (${attempt + 1}/$MAX_DOWNLOAD_ATTEMPTS)…") }
+                syncService(app)
+                sleepForRetry(waitMs)
+            }
+        }
+    }
+
+    private fun isHlsUrl(url: String, mimeType: String?): Boolean {
+        val path = runCatching { Uri.parse(url).path.orEmpty() }.getOrDefault("")
+        val mime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return path.endsWith(".m3u8", ignoreCase = true) || mime.contains("mpegurl") || mime == "application/x-mpegurl"
+    }
+
+    private fun isRetryableDownloadError(error: Throwable): Boolean = when (error) {
+        is DownloadHttpException -> error.statusCode in setOf(408, 425, 429) || error.statusCode in 500..599
+        is SocketTimeoutException, is SocketException -> true
+        is IOException -> error.message.orEmpty().let { message ->
+            !message.startsWith("HTTP 4") &&
+                !message.contains("unsupported", ignoreCase = true) &&
+                !message.contains("separate audio track", ignoreCase = true) &&
+                !message.contains("instead of", ignoreCase = true)
+        }
+        else -> false
+    }
+
+    private fun retryDelay(error: Throwable, attempt: Int): Long {
+        val retryAfter = (error as? DownloadHttpException)?.retryAfterMillis
+        return retryAfter ?: (700L shl (attempt - 1).coerceIn(0, 5)).coerceAtMost(MAX_HLS_RETRY_DELAY_MS)
+    }
+
+    private fun sleepForRetry(millis: Long) {
+        try {
+            Thread.sleep(millis.coerceIn(250L, MAX_HLS_RETRY_DELAY_MS))
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw IOException("Download cancelled while waiting to retry", interrupted)
+        }
+    }
+
+    private fun parseRetryAfterMillis(value: String?): Long? {
+        val raw = value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        raw.toLongOrNull()?.let { seconds -> return (seconds.coerceAtLeast(0L) * 1_000L).coerceAtMost(MAX_HLS_RETRY_DELAY_MS) }
+        return runCatching {
+            val format = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).apply { timeZone = TimeZone.getTimeZone("GMT") }
+            val retryAt = format.parse(raw)?.time ?: return null
+            (retryAt - System.currentTimeMillis()).coerceAtLeast(0L).coerceAtMost(MAX_HLS_RETRY_DELAY_MS)
+        }.getOrNull()
+    }
+
+    private fun performHlsWithRetries(
+        app: Context,
+        id: String,
+        url: String,
+        initialName: String,
+        headers: Map<String, String>,
+        cookies: String?,
+        userAgent: String?,
+        treeUri: String,
+    ) {
+        var attempt = 0
+        while (true) {
+            attempt++
+            updateItem(id) {
+                it.copy(status = DownloadStatus.DOWNLOADING, bytesDownloaded = 0L, totalBytes = -1L, temporaryUri = null, error = null)
+            }
+            syncService(app)
+            try {
+                performHlsAttempt(app, id, url, initialName, headers, cookies, userAgent, treeUri)
+                return
+            } catch (error: Exception) {
+                if (attempt >= MAX_DOWNLOAD_ATTEMPTS || !isRetryableDownloadError(error)) throw error
+                val waitMs = retryDelay(error, attempt)
+                updateItem(id) { it.copy(error = "Stream interrupted; restarting safely (${attempt + 1}/$MAX_DOWNLOAD_ATTEMPTS)…") }
+                syncService(app)
+                sleepForRetry(waitMs)
+            }
+        }
+    }
+
+    private fun performHlsAttempt(
+        app: Context,
+        id: String,
+        sourceUrl: String,
+        initialName: String,
+        headers: Map<String, String>,
+        cookies: String?,
+        userAgent: String?,
+        treeUri: String,
+    ) {
+        val effectiveHeaders = headers + mapOf("Accept" to "application/vnd.apple.mpegurl, application/x-mpegURL, */*;q=0.8")
+        var (manifestText, manifestUrl) = fetchBoundedText(sourceUrl, effectiveHeaders, cookies, userAgent, MAX_HLS_MANIFEST_BYTES)
+        val master = HlsPlaylistParser.parseMaster(manifestText, manifestUrl)
+        if (master != null) {
+            if (master.variants.size > MAX_HLS_VARIANTS) throw IOException("HLS master has too many quality variants")
+            val muxedVariants = master.variants.filterNot { HlsPlaylistParser.hasSeparateAudio(it, master) }
+            val chosen = HlsPlaylistParser.chooseVariant(master.copy(variants = muxedVariants))
+                ?: HlsPlaylistParser.chooseVariant(master)
+                ?: throw IOException("No supported HLS quality variant was found")
+            if (HlsPlaylistParser.hasSeparateAudio(chosen, master)) {
+                throw IOException("This HLS video uses a separate audio track; a safe combined download is not available for this stream")
+            }
+            val variant = fetchBoundedText(chosen.url, headers, cookies, userAgent, MAX_HLS_MANIFEST_BYTES)
+            manifestText = variant.first
+            manifestUrl = variant.second
+        }
+        val playlist = try {
+            HlsPlaylistParser.parseMedia(manifestText, manifestUrl)
+        } catch (unsupported: UnsupportedOperationException) {
+            throw IOException(unsupported.message ?: "This HLS encryption mode is not supported", unsupported)
+        } ?: throw IOException("The HLS playlist is empty or unsupported")
+        if (playlist.segments.size > MAX_HLS_SEGMENTS) throw IOException("HLS playlist contains too many segments")
+
+        val baseName = initialName.substringBeforeLast('.', initialName).ifBlank { "video" }
+        val outputName = sanitizeFileName(
+            baseName + (if (playlist.isLiveSnapshot) "-live-snapshot" else "") + ".${playlist.outputExtension}",
+        )
+        val outputMime = if (playlist.outputExtension == "mp4") "video/mp4" else "video/mp2t"
+        val staging = createTemporaryDocument(app, treeUri, id, outputName, outputMime)
+        var byteCount = 0L
+        var lastProgressUpdateMs = 0L
+        val keys = HashMap<String, ByteArray>()
+        try {
+            updateItem(id) { it.copy(fileName = outputName, totalBytes = -1L, temporaryUri = staging.toString()) }
+            val output = app.contentResolver.openOutputStream(staging, "w")
+                ?: throw IOException("The selected folder refused $outputName")
+            val parts = listOfNotNull(playlist.initSegment) + playlist.segments
+            output.use { out ->
+                for (part in parts) {
+                    val partHeaders = if (part.byteRange != null) {
+                        effectiveHeaders + ("Range" to "bytes=${part.byteRange.offset}-${part.byteRange.offset + part.byteRange.length - 1}")
+                    } else headers
+                    val conn = openDownloadConnection(part.url, partHeaders, cookies, userAgent)
+                    try {
+                        val expectedRange = part.byteRange
+                        if (expectedRange != null) {
+                            val contentRange = conn.getHeaderField("Content-Range")
+                                ?.substringAfter("bytes ", "")
+                                ?.substringBefore('/')
+                                ?.split('-', limit = 2)
+                            val matchingPartial = conn.responseCode == HttpURLConnection.HTTP_PARTIAL &&
+                                contentRange?.getOrNull(0)?.toLongOrNull() == expectedRange.offset &&
+                                contentRange?.getOrNull(1)?.toLongOrNull() == expectedRange.offset + expectedRange.length - 1
+                            val completeFromStart = expectedRange.offset == 0L && conn.contentLengthLong == expectedRange.length
+                            if (!matchingPartial && !completeFromStart) {
+                                throw IOException("Server ignored or misapplied the requested HLS byte range")
+                            }
+                        }
+                        if (conn.contentType?.substringBefore(';')?.trim()?.equals("text/html", true) == true) {
+                            throw IOException("The HLS server returned an HTML page instead of a media segment")
+                        }
+                        val input = conn.inputStream
+                        val segmentInput = part.encryptionKey?.let { keyInfo ->
+                            val key = keys.getOrPut(keyInfo.url) {
+                                fetchHlsKey(keyInfo.url, headers, cookies, userAgent)
+                            }
+                            CipherInputStream(input, aes128Cipher(key, keyInfo, part.sequenceNumber))
+                        } ?: input
+                        segmentInput.use { stream ->
+                            val buffer = ByteArray(32 * 1024)
+                            while (true) {
+                                val read = stream.read(buffer)
+                                if (read < 0) break
+                                out.write(buffer, 0, read)
+                                byteCount += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastProgressUpdateMs >= 250L) {
+                                    lastProgressUpdateMs = now
+                                    updateItem(id) { it.copy(bytesDownloaded = byteCount, totalBytes = -1L) }
+                                    syncService(app)
+                                }
+                            }
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                    updateItem(id) { it.copy(bytesDownloaded = byteCount, totalBytes = -1L) }
+                    syncService(app)
+                }
+                out.flush()
+            }
+            if (byteCount == 0L) throw IOException("The HLS playlist returned no media bytes")
+            val saved = finalizeTemporaryDocument(app, treeUri, staging, outputName, outputMime)
+            updateItem(id) {
+                it.copy(
+                    fileName = saved.second,
+                    status = DownloadStatus.DONE,
+                    bytesDownloaded = byteCount,
+                    totalBytes = byteCount,
+                    savedUri = saved.first.toString(),
+                    temporaryUri = null,
+                    error = null,
+                )
+            }
+            syncService(app)
+        } catch (error: Exception) {
+            runCatching { DocumentsContract.deleteDocument(app.contentResolver, staging) }
+            throw error
+        }
+    }
+
+    private fun fetchBoundedText(
+        url: String,
+        headers: Map<String, String>,
+        cookies: String?,
+        userAgent: String?,
+        maxBytes: Int,
+    ): Pair<String, String> {
         val conn = openDownloadConnection(url, headers, cookies, userAgent)
         try {
-            saveDownloadResponse(app, id, conn, initialName, mimeType, treeUri)
+            val out = ByteArrayOutputStream()
+            conn.inputStream.use { input ->
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (out.size() + count > maxBytes) throw IOException("HLS manifest exceeded the safe size limit")
+                    out.write(buffer, 0, count)
+                }
+            }
+            return out.toString(Charsets.UTF_8.name()) to conn.url.toString()
         } finally {
             conn.disconnect()
+        }
+    }
+
+    private fun fetchHlsKey(url: String, headers: Map<String, String>, cookies: String?, userAgent: String?): ByteArray {
+        val conn = openDownloadConnection(url, headers, cookies, userAgent)
+        try {
+            val out = ByteArrayOutputStream()
+            conn.inputStream.use { input ->
+                val buffer = ByteArray(64)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (out.size() + count > MAX_HLS_KEY_BYTES) throw IOException("HLS AES-128 key has an invalid size")
+                    out.write(buffer, 0, count)
+                }
+            }
+            return out.toByteArray().takeIf { it.size == 16 }
+                ?: throw IOException("HLS AES-128 key must be exactly 16 bytes")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun aes128Cipher(key: ByteArray, info: HlsEncryptionKey, sequence: Long): Cipher {
+        val ivText = info.ivHex ?: HlsPlaylistParser.sequenceIv(sequence)
+        val normalized = ivText.removePrefix("0x").removePrefix("0X").padStart(32, '0')
+        if (normalized.length != 32 || normalized.any { it.digitToIntOrNull(16) == null }) {
+            throw IOException("HLS AES-128 IV is malformed")
+        }
+        val iv = ByteArray(16) { index -> normalized.substring(index * 2, index * 2 + 2).toInt(16).toByte() }
+        return Cipher.getInstance("AES/CBC/PKCS5Padding").apply {
+            init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
         }
     }
 
@@ -416,7 +708,8 @@ object BackgroundDownloadManager {
                 val requestCookies = webCookies?.takeIf { it.isNotBlank() } ?: cookies?.takeIf { sameOrigin }
                 if (!requestCookies.isNullOrBlank()) setRequestProperty("Cookie", requestCookies)
                 headers.forEach { (key, value) ->
-                    val sensitive = key.equals("Authorization", true) || key.equals("Origin", true)
+                    val sensitive = key.equals("Authorization", true) || key.equals("Origin", true) ||
+                        key.equals("Cookie", true) || key.startsWith("X-", true)
                     if (!sensitive || sameOrigin) setRequestProperty(key, value)
                 }
             }
@@ -431,8 +724,13 @@ object BackgroundDownloadManager {
             }
             if (code !in 200..299) {
                 val message = runCatching { connection.errorStream?.bufferedReader()?.use { it.readText().take(256) } }.getOrNull()
+                val retryAfter = parseRetryAfterMillis(connection.getHeaderField("Retry-After"))
                 connection.disconnect()
-                throw IOException("HTTP $code${message?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""}")
+                throw DownloadHttpException(
+                    statusCode = code,
+                    retryAfterMillis = retryAfter,
+                    message = "HTTP $code${message?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""}",
+                )
             }
             return connection
         }
@@ -450,11 +748,24 @@ object BackgroundDownloadManager {
         try {
             val contentType = conn.contentType
             val disposition = conn.getHeaderField("Content-Disposition")
+            val responseName = URLUtil.guessFileName(conn.url.toString(), disposition, contentType ?: mimeType)
+            val responseExtension = URLUtil.guessFileName(conn.url.toString(), null, contentType ?: mimeType)
+                .substringAfterLast('.', "")
+                .takeIf { it.isNotBlank() && it.length <= 12 }
+            val initialExtension = initialName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            val initialBase = initialName.substringBeforeLast('.', initialName)
             val name = sanitizeFileName(
-                if (!disposition.isNullOrBlank()) URLUtil.guessFileName(conn.url.toString(), disposition, contentType)
-                else initialName,
+                when {
+                    !disposition.isNullOrBlank() -> responseName
+                    initialExtension.isBlank() && responseExtension != null -> "$initialBase.$responseExtension"
+                    else -> initialName
+                },
             )
             val total = conn.contentLengthLong
+            val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            if (contentType?.substringBefore(';')?.trim()?.equals("text/html", true) == true && extension !in setOf("html", "htm")) {
+                throw IOException("The server returned a web page instead of the requested download")
+            }
             val staging = createTemporaryDocument(app, treeUri, id, name, contentType ?: mimeType)
             temporaryUri = staging
             updateItem(id) { it.copy(fileName = name, totalBytes = total, temporaryUri = staging.toString()) }
@@ -479,6 +790,7 @@ object BackgroundDownloadManager {
                 }
                 out.flush()
             } }
+            if (downloaded == 0L) throw IOException("The server returned an empty file")
 
             val saved = finalizeTemporaryDocument(app, treeUri, staging, name, contentType ?: mimeType)
             temporaryUri = null

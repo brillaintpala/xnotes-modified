@@ -6,6 +6,7 @@ import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
+import android.webkit.WebResourceResponse
 import android.webkit.WebViewClient
 import android.webkit.WebChromeClient
 import android.webkit.ValueCallback
@@ -85,6 +86,15 @@ import kotlinx.coroutines.withContext
 internal enum class RepoImportTab { GITHUB, WEB, PW, STUDY_TUBE, VIDEO_PLAYER, DOWNLOADS }
 
 private const val ANNAS_ARCHIVE_URL = "https://annas-archive.is/"
+
+private fun isLikelyMediaRequest(url: String, headers: Map<String, String>): Boolean {
+    val lowerUrl = url.lowercase()
+    val accept = headers.entries.firstOrNull { it.key.equals("Accept", true) }?.value?.lowercase().orEmpty()
+    return lowerUrl.substringBefore('#').matches(Regex(".*\\.(m3u8|mpd|mp4|m4v|webm|mkv|mov|3gp|ts|m4s|mp3|m4a|aac)(?:[?].*)?$")) ||
+        lowerUrl.contains("videoplayback") || lowerUrl.contains("/manifest") || lowerUrl.contains("/playlist") ||
+        accept.contains("video/") || accept.contains("audio/") || accept.contains("mpegurl") || accept.contains("dash+xml")
+}
+
 /** Hidden section (opened by tapping "Notepad" 3 times) for GitHub PDF import, web/PW browsing, and Downloads. */
 @Composable
 internal fun RepoImportPane(
@@ -673,6 +683,7 @@ private fun PullFromWebTab(
 private class PwBlobDownloadBridge(
     context: android.content.Context,
     private val destinationTreeUri: () -> String?,
+    private val requestHeadersForUrl: (String) -> Map<String, String> = { emptyMap() },
     private val onSaved: (String) -> Unit,
 ) {
     private val appContext = context.applicationContext
@@ -701,7 +712,8 @@ private class PwBlobDownloadBridge(
         val target = url?.takeIf { runCatching { Uri.parse(it).scheme?.lowercase() in setOf("http", "https") }.getOrDefault(false) }
             ?: return ""
         val headers = buildMap {
-            if (!referer.isNullOrBlank()) put("Referer", referer)
+            putAll(requestHeadersForUrl(target))
+            if (!referer.isNullOrBlank() && keys.none { it.equals("Referer", true) }) put("Referer", referer)
             val extra = runCatching { org.json.JSONObject(headersJson ?: "{}") }.getOrNull()
             if (extra != null) {
                 val forbidden = setOf("cookie", "host", "content-length", "connection", "accept-encoding", "user-agent", "origin", "referer")
@@ -853,6 +865,7 @@ private fun PWBrowserTab(
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
+                    val mediaRequestHeaders = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
                     FrameLayout(ctx).apply {
                         visibility = if (visible && !showPwVideoPlayer) View.VISIBLE else View.GONE
                         setBackgroundColor(AndroidColor.BLACK)
@@ -868,7 +881,11 @@ private fun PWBrowserTab(
                             settings.setSupportMultipleWindows(true)
                             settings.allowFileAccess = false
                             settings.allowContentAccess = true
-                            addJavascriptInterface(PwBlobDownloadBridge(ctx, { editor.browseRoot }) { message ->
+                            addJavascriptInterface(PwBlobDownloadBridge(
+                                ctx,
+                                { editor.browseRoot },
+                                { url -> mediaRequestHeaders.remove(url).orEmpty() },
+                            ) { message ->
                                 downloadNotice = message
                             }, PW_DOWNLOAD_BRIDGE_NAME)
                             settings.mediaPlaybackRequiresUserGesture = false
@@ -876,6 +893,28 @@ private fun PWBrowserTab(
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
                             webViewClient = object : WebViewClient() {
+                                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                    val mediaRequest = request?.takeIf { it.method.equals("GET", true) }
+                                    val requestUrl = mediaRequest?.url?.toString().orEmpty()
+                                    val requestHeaders = mediaRequest?.requestHeaders.orEmpty()
+                                    if (requestUrl.isNotBlank() && isLikelyMediaRequest(requestUrl, requestHeaders)) {
+                                        val blocked = setOf("cookie", "host", "content-length", "connection", "accept-encoding", "user-agent", "referer")
+                                        val headers = requestHeaders.entries
+                                            .filter { (key, value) ->
+                                                key.matches(Regex("[A-Za-z0-9-]+")) && key.lowercase() !in blocked &&
+                                                    value.isNotBlank() && value.length <= 4096
+                                            }
+                                            .associate { it.key to it.value }
+                                        if (headers.isNotEmpty()) {
+                                            mediaRequestHeaders[requestUrl] = headers
+                                            while (mediaRequestHeaders.size > 256) {
+                                                mediaRequestHeaders.keys.firstOrNull()?.let(mediaRequestHeaders::remove) ?: break
+                                            }
+                                        }
+                                    }
+                                    return super.shouldInterceptRequest(view, request)
+                                }
+
                                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                     val uri = request?.url ?: return false
                                     val scheme = uri.scheme?.lowercase()
@@ -984,8 +1023,10 @@ private fun PWBrowserTab(
                                     return@setDownloadListener
                                 }
                                 val referer = browser?.url
+                                val capturedHeaders = mediaRequestHeaders.remove(url).orEmpty()
                                 val headers = buildMap {
-                                    if (!referer.isNullOrBlank()) put("Referer", referer)
+                                    putAll(capturedHeaders)
+                                    if (!referer.isNullOrBlank() && keys.none { it.equals("Referer", true) }) put("Referer", referer)
                                 }
                                 BackgroundDownloadManager.enqueueUrl(
                                     context = context,

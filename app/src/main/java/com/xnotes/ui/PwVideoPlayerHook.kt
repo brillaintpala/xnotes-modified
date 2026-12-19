@@ -15,6 +15,28 @@ internal fun installPwVideoPlayerHook(webView: WebView) {
           let playButton = null;
           let speedSelect = null;
           let speedReadout = null;
+          const observedMediaResourceUrls = new Set();
+
+          function rememberMediaResource(url) {
+            if (typeof url !== 'string' || !/^https?:/i.test(url)) return;
+            if (!/(?:\.m3u8(?:$|[?#])|\.mpd(?:$|[?#])|\.(?:mp4|m4v|webm|mov|mkv)(?:$|[?#])|videoplayback(?:$|[?#])|(?:hls|dash|manifest|playlist))/i.test(url)) return;
+            observedMediaResourceUrls.add(url);
+            while (observedMediaResourceUrls.size > 256) observedMediaResourceUrls.delete(observedMediaResourceUrls.values().next().value);
+          }
+
+          function collectMediaResources() {
+            try { (performance.getEntriesByType('resource') || []).forEach(function(entry) { rememberMediaResource(entry.name); }); } catch (_) {}
+          }
+
+          collectMediaResources();
+          try {
+            if (typeof PerformanceObserver === 'function') {
+              const mediaResourceObserver = new PerformanceObserver(function(list) {
+                list.getEntries().forEach(function(entry) { rememberMediaResource(entry.name); });
+              });
+              mediaResourceObserver.observe({type: 'resource', buffered: true});
+            }
+          } catch (_) {}
 
           function makeButton(label, aria, action) {
             const button = document.createElement('button');
@@ -87,12 +109,61 @@ internal fun installPwVideoPlayerHook(webView: WebView) {
             overlay.appendChild(fasterButton);
             overlay.appendChild(speedSelect);
             const downloadButton = makeButton('↓', 'Download current video to selected folder', function(video) {
-              const source = video.currentSrc || video.src;
-              if (!source || typeof window.__notepadPwDownload !== 'function') {
-                if (window.NotepadPwDownloads) window.NotepadPwDownloads.recordFailure('PW video', 'Could not access this video download from the page.');
+              if (typeof window.__notepadPwDownload !== 'function') {
+                if (window.NotepadPwDownloads) window.NotepadPwDownloads.recordFailure('PW video', 'The in-page download bridge is not ready. Reload the page and retry.');
                 return;
               }
-              window.__notepadPwDownload(source, '', 'application/octet-stream');
+              const direct = [video.currentSrc, video.src].concat(
+                Array.from(video.querySelectorAll('source')).map(function(source) { return source.src || source.getAttribute('src'); })
+              ).filter(function(url) { return typeof url === 'string' && /^https?:/i.test(url); });
+              collectMediaResources();
+              const resources = Array.from(new Set(Array.from(observedMediaResourceUrls).concat(
+                (performance.getEntriesByType('resource') || []).map(function(entry) { return entry.name; })
+              )));
+              function kind(url) {
+                try {
+                  const parsed = new URL(url, document.location.href);
+                  const path = parsed.pathname.toLowerCase();
+                  if (/\.m3u8$/i.test(path) || /(?:hls|m3u8|playlist)/i.test(path)) return 'hls';
+                  if (/\.mpd$/i.test(path) || /(?:dash|mpd)/i.test(path)) return 'dash';
+                  if (/\.(mp4|m4v|webm|mov|3gp|mkv|mp3|m4a|aac)$/i.test(path) || /videoplayback$/i.test(path)) return 'file';
+                  return '';
+                } catch (_) { return ''; }
+              }
+              // MSE players expose a blob: MediaSource rather than a video file. Recover the
+              // active playlist or progressive source from the page's own network resource list.
+              let source = direct.find(function(url) { return kind(url) === 'file' || kind(url) === 'hls'; });
+              if (!source) source = resources.find(function(url) { return kind(url) === 'hls'; });
+              if (!source) source = resources.find(function(url) { return kind(url) === 'file'; });
+              // Some progressive streams use signed URLs without a media extension; currentSrc
+              // is a stronger signal than unrelated page resources in that case.
+              if (!source) source = direct.find(function(url) { return kind(url) === ''; });
+              if (source) {
+                const mime = kind(source) === 'hls' ? 'application/vnd.apple.mpegurl' : 'video/mp4';
+                window.__notepadPwDownload(source, '', mime);
+                return;
+              }
+              const dashSource = direct.find(function(url) { return kind(url) === 'dash'; }) || resources.find(function(url) { return kind(url) === 'dash'; });
+              if (dashSource) {
+                if (window.NotepadPwDownloads) window.NotepadPwDownloads.recordFailure(
+                  document.title || 'PW video',
+                  'This page exposes a DASH manifest, but its audio/video tracks need a separate muxer. The app will not save the MPD as if it were a video file.'
+                );
+                return;
+              }
+              const objectUrl = video.currentSrc || video.src;
+              if (objectUrl && /^blob:/i.test(objectUrl)) {
+                const mediaSourceBlob = window.__xnotesCreatedMediaSources && window.__xnotesCreatedMediaSources.has(objectUrl);
+                if (mediaSourceBlob) {
+                  if (window.NotepadPwDownloads) window.NotepadPwDownloads.recordFailure(
+                    document.title || 'PW video',
+                    'The player uses MediaSource segments, but no downloadable HLS playlist or direct file was exposed. Reload the page, start playback, then retry; DRM-protected streams cannot be saved.'
+                  );
+                  return;
+                }
+              }
+              if (objectUrl) window.__notepadPwDownload(objectUrl, document.title || '', 'application/octet-stream');
+              else if (window.NotepadPwDownloads) window.NotepadPwDownloads.recordFailure('PW video', 'No direct file or downloadable HLS playlist was found for the playing video.');
             });
             downloadButton.style.minWidth = '32px';
             downloadButton.style.padding = '0 5px';

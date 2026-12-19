@@ -16,7 +16,7 @@ private val PW_WEB_DOWNLOAD_HOOK = """
             try {
               const parsed = new URL(url, document.location.href);
               const path = parsed.pathname.toLowerCase();
-              return /\\.(pdf|epub|djvu|zip|rar|7z|mp4|mkv|mp3|docx?|pptx?|xlsx?)$/i.test(path) ||
+              return /\.(pdf|epub|djvu|zip|rar|7z|mp4|mkv|mp3|docx?|pptx?|xlsx?)$/i.test(path) ||
                 /(?:download|attachment)=/i.test(parsed.search) ||
                 path.includes('/download/') || path.includes('/d3/') || path.includes('dl.php') ||
                 path.includes('fast_download') || path.includes('slow_download');
@@ -39,6 +39,8 @@ private val PW_WEB_DOWNLOAD_HOOK = """
           const blobByObjectUrl = new Map();
           const heldUrls = new Set();
           const pendingRevokes = new Set();
+          const mediaSourceUrls = window.__xnotesCreatedMediaSources || new Set();
+          window.__xnotesCreatedMediaSources = mediaSourceUrls;
           const nativeCreate = URL.createObjectURL.bind(URL);
           const nativeRevoke = URL.revokeObjectURL.bind(URL);
           URL.createObjectURL = function(value) {
@@ -46,6 +48,8 @@ private val PW_WEB_DOWNLOAD_HOOK = """
             if (value instanceof Blob) {
               blobByObjectUrl.set(url, value);
               while (blobByObjectUrl.size > 48) blobByObjectUrl.delete(blobByObjectUrl.keys().next().value);
+            } else if (typeof MediaSource === 'function' && value instanceof MediaSource) {
+              mediaSourceUrls.add(url);
             }
             return url;
           };
@@ -55,6 +59,7 @@ private val PW_WEB_DOWNLOAD_HOOK = """
               return;
             }
             blobByObjectUrl.delete(url);
+            mediaSourceUrls.delete(url);
             nativeRevoke(url);
           };
 
@@ -83,6 +88,7 @@ private val PW_WEB_DOWNLOAD_HOOK = """
             }
             if (typeof href === 'string' && href.startsWith('data:')) {
               try {
+                if (href.length > 48 * 1024 * 1024) throw new Error('Data URL exceeds the safe in-memory size limit');
                 const comma = href.indexOf(',');
                 if (comma < 0) throw new Error('Malformed PW data download');
                 const metadata = href.slice(5, comma);
