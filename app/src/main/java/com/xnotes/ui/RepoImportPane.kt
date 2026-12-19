@@ -1122,6 +1122,15 @@ private fun PWBrowserTab(
     }
 }
 
+private fun isImportableDownloadedNote(item: DownloadItem): Boolean {
+    val extension = item.fileName.substringAfterLast('.', "").lowercase()
+    return (item.file?.isFile == true || !item.savedUri.isNullOrBlank()) &&
+        (extension == "pdf" || extension == "md" || extension == "markdown" || extension == "txt")
+}
+
+private fun isMarkdownDownloadedNote(item: DownloadItem): Boolean =
+    item.fileName.substringAfterLast('.', "").lowercase() in setOf("md", "markdown", "txt")
+
 @Composable
 private fun DownloadsTab(
     editor: Editor,
@@ -1138,15 +1147,7 @@ private fun DownloadsTab(
     var renamingItem by remember { mutableStateOf<DownloadItem?>(null) }
     var renameText by remember { mutableStateOf("") }
 
-    fun canImportAsNote(item: DownloadItem): Boolean {
-        val extension = item.fileName.substringAfterLast('.', "").lowercase()
-        return (item.file?.isFile == true || !item.savedUri.isNullOrBlank()) &&
-            (extension == "pdf" || extension == "md" || extension == "markdown" || extension == "txt")
-    }
-    fun isMarkdownNote(item: DownloadItem): Boolean =
-        item.fileName.substringAfterLast('.', "").lowercase() in setOf("md", "markdown", "txt")
-
-    val importableItems = downloads.filter(::canImportAsNote)
+    val importableItems = downloads.filter(::isImportableDownloadedNote)
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         if (importableItems.isNotEmpty()) {
@@ -1161,7 +1162,7 @@ private fun DownloadsTab(
                                 ?: item.savedUri?.let { Uri.parse(it) }
                                 ?: return@mapNotNull null
                             BackgroundDownloadManager.markImported(item.id)
-                            PendingImport(item.fileName.substringBeforeLast('.', item.fileName), source.toString(), markdown = isMarkdownNote(item))
+                            PendingImport(item.fileName.substringBeforeLast('.', item.fileName), source.toString(), markdown = isMarkdownDownloadedNote(item))
                         }
                         if (imports.isNotEmpty()) {
                             editor.requestImports(imports)
@@ -1267,14 +1268,14 @@ private fun DownloadsTab(
                                     Spacer(Modifier.width(6.dp))
                                     Text("Rename", color = textColor, fontSize = 12.sp)
                                 }
-                                if (canImportAsNote(item)) Button(
+                                if (isImportableDownloadedNote(item)) Button(
                                     onClick = {
                                         val source = item.file?.takeIf { it.exists() }?.let { Uri.fromFile(it) }
                                             ?: item.savedUri?.let { Uri.parse(it) }
                                         if (source != null) {
                                             BackgroundDownloadManager.markImported(item.id)
                                             editor.requestImports(
-                                                listOf(PendingImport(item.fileName.substringBeforeLast('.', item.fileName), source.toString(), markdown = isMarkdownNote(item)))
+                                                listOf(PendingImport(item.fileName.substringBeforeLast('.', item.fileName), source.toString(), markdown = isMarkdownDownloadedNote(item)))
                                             )
                                             onImported()
                                         }

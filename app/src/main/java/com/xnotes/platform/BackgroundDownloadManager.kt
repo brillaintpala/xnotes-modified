@@ -385,71 +385,90 @@ object BackgroundDownloadManager {
             ?: throw IOException("Choose a download folder from the Home tab first.")
         updateItem(id) { it.copy(status = DownloadStatus.DOWNLOADING, error = null) }
         syncService(app)
+        val conn = openDownloadConnection(url, headers, cookies, userAgent)
+        try {
+            saveDownloadResponse(app, id, conn, initialName, mimeType, treeUri)
+        } finally {
+            conn.disconnect()
+        }
+    }
 
+    private fun openDownloadConnection(
+        url: String,
+        headers: Map<String, String>,
+        cookies: String?,
+        userAgent: String?,
+    ): HttpURLConnection {
+        val original = URL(url)
         var currentUrl = url
         var redirects = 0
-        val original = URL(url)
-        var conn: HttpURLConnection
         while (true) {
-            conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+            val current = URL(currentUrl)
+            val sameOrigin = current.protocol.equals(original.protocol, true) &&
+                current.host.equals(original.host, true) && current.port == original.port
+            val connection = (current.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 instanceFollowRedirects = false
                 setRequestProperty("User-Agent", userAgent ?: "Mozilla/5.0 (Android) Notepad")
-                val current = URL(currentUrl)
-                val sameOriginAsOriginal = current.protocol.equals(original.protocol, true) && current.host.equals(original.host, true) && current.port == original.port
                 val webCookies = runCatching { android.webkit.CookieManager.getInstance().getCookie(currentUrl) }.getOrNull()
-                val requestCookies = webCookies?.takeIf { it.isNotBlank() } ?: cookies?.takeIf { sameOriginAsOriginal }
+                val requestCookies = webCookies?.takeIf { it.isNotBlank() } ?: cookies?.takeIf { sameOrigin }
                 if (!requestCookies.isNullOrBlank()) setRequestProperty("Cookie", requestCookies)
                 headers.forEach { (key, value) ->
                     val sensitive = key.equals("Authorization", true) || key.equals("Origin", true)
-                    if (!sensitive || sameOriginAsOriginal) setRequestProperty(key, value)
+                    if (!sensitive || sameOrigin) setRequestProperty(key, value)
                 }
             }
-            val code = conn.responseCode
+            val code = connection.responseCode
             if (code in 300..399) {
-                val loc = conn.getHeaderField("Location")
-                conn.disconnect()
-                if (loc.isNullOrBlank() || redirects >= 12) {
-                    throw IOException("Too many redirects (HTTP $code)")
-                }
-                currentUrl = URL(URL(currentUrl), loc).toString()
+                val location = connection.getHeaderField("Location")
+                connection.disconnect()
+                if (location.isNullOrBlank() || redirects >= 12) throw IOException("Too many redirects (HTTP $code)")
+                currentUrl = URL(current, location).toString()
                 redirects++
                 continue
             }
             if (code !in 200..299) {
-                val message = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText().take(256) } }.getOrNull()
-                conn.disconnect()
+                val message = runCatching { connection.errorStream?.bufferedReader()?.use { it.readText().take(256) } }.getOrNull()
+                connection.disconnect()
                 throw IOException("HTTP $code${message?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""}")
             }
-            break
+            return connection
         }
+    }
 
+    private fun saveDownloadResponse(
+        app: Context,
+        id: String,
+        conn: HttpURLConnection,
+        initialName: String,
+        mimeType: String?,
+        treeUri: String,
+    ) {
         var temporaryUri: Uri? = null
         try {
-            val disposition = conn.getHeaderField("Content-Disposition")
             val contentType = conn.contentType
-            val resolvedName = sanitizeFileName(
-                if (!disposition.isNullOrBlank()) URLUtil.guessFileName(currentUrl, disposition, contentType)
+            val disposition = conn.getHeaderField("Content-Disposition")
+            val name = sanitizeFileName(
+                if (!disposition.isNullOrBlank()) URLUtil.guessFileName(conn.url.toString(), disposition, contentType)
                 else initialName,
             )
             val total = conn.contentLengthLong
-            val stagingUri = createTemporaryDocument(app, treeUri, id, resolvedName, contentType ?: mimeType)
-            temporaryUri = stagingUri
-            updateItem(id) { it.copy(fileName = resolvedName, totalBytes = total, temporaryUri = stagingUri.toString()) }
-            val output = app.contentResolver.openOutputStream(stagingUri, "w")
-                ?: throw IOException("The selected folder refused $resolvedName")
-            updateItem(id) { it.copy(fileName = resolvedName, totalBytes = total) }
+            val staging = createTemporaryDocument(app, treeUri, id, name, contentType ?: mimeType)
+            temporaryUri = staging
+            updateItem(id) { it.copy(fileName = name, totalBytes = total, temporaryUri = staging.toString()) }
+            val output = app.contentResolver.openOutputStream(staging, "w")
+                ?: throw IOException("The selected folder refused $name")
 
             var downloaded = 0L
             var lastNotify = 0L
             conn.inputStream.use { input -> output.use { out ->
-                val buf = ByteArray(32 * 1024)
+                val buffer = ByteArray(32 * 1024)
                 while (true) {
-                    val read = input.read(buf)
+                    val read = input.read(buffer)
                     if (read < 0) break
-                    out.write(buf, 0, read)
+                    out.write(buffer, 0, read)
                     downloaded += read
                     val now = System.currentTimeMillis()
                     if (now - lastNotify >= 250L) {
@@ -461,7 +480,7 @@ object BackgroundDownloadManager {
                 out.flush()
             } }
 
-            val saved = finalizeTemporaryDocument(app, treeUri, stagingUri, resolvedName, contentType ?: mimeType)
+            val saved = finalizeTemporaryDocument(app, treeUri, staging, name, contentType ?: mimeType)
             temporaryUri = null
             updateItem(id) {
                 it.copy(
@@ -477,8 +496,6 @@ object BackgroundDownloadManager {
         } catch (error: Exception) {
             temporaryUri?.let { runCatching { DocumentsContract.deleteDocument(app.contentResolver, it) } }
             throw error
-        } finally {
-            conn.disconnect()
         }
     }
 
