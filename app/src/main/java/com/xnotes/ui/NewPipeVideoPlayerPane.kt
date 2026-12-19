@@ -190,6 +190,7 @@ private fun scanDownloadedVideos(context: Context): List<LocalVideoItem> {
         context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
         context.getExternalFilesDir(Environment.DIRECTORY_MOVIES),
         File(context.filesDir, "downloads"),
+        com.xnotes.platform.BackgroundDownloadManager.downloadsDir(context),
         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
     )
@@ -478,7 +479,7 @@ internal fun NewPipeVideoPlayerTab(editor: Editor) {
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Use Browse in app to find videos in the folder selected for the app's File area.",
+                        text = "Use Stream URL for direct web streams, or Browse for the app folder and PW downloads.",
                         color = subtleColor,
                         fontSize = 13.sp,
                     )

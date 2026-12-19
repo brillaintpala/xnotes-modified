@@ -177,9 +177,6 @@ internal fun RepoImportPane(
                 TabChip("Study Tube", activeTab == RepoImportTab.STUDY_TUBE, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
                     activeTab = RepoImportTab.STUDY_TUBE
                 }
-                TabChip("Video Player", activeTab == RepoImportTab.VIDEO_PLAYER, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
-                    activeTab = RepoImportTab.VIDEO_PLAYER
-                }
                 TabChip(dlLabel, activeTab == RepoImportTab.DOWNLOADS, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
                     activeTab = RepoImportTab.DOWNLOADS
                 }
@@ -803,6 +800,7 @@ private fun PWBrowserTab(
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
+    var showPwVideoPlayer by rememberSaveable { mutableStateOf(false) }
     var downloadNotice by remember { mutableStateOf<String?>(null) }
     var pendingFileChooser by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     val filePicker = rememberInAppFilePickerLauncher(editor, allowMultiple = true) { uris ->
@@ -850,7 +848,10 @@ private fun PWBrowserTab(
                 TextButton(onClick = { browser?.reload() }) { Text("Reload") }
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = onDownloads) { Text("Downloads") }
-                TextButton(onClick = { setFullscreen(true) }) { Text("Fullscreen") }
+                TextButton(onClick = { showPwVideoPlayer = !showPwVideoPlayer }) {
+                    Text(if (showPwVideoPlayer) "PW browser" else "Video player")
+                }
+                if (!showPwVideoPlayer) TextButton(onClick = { setFullscreen(true) }) { Text("Fullscreen") }
             }
         }
         if (visible && progress in 1..99 && !fullscreen) {
@@ -865,11 +866,15 @@ private fun PWBrowserTab(
             )
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (visible && showPwVideoPlayer) {
+                NewPipeVideoPlayerTab(editor)
+            }
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
+                update = { it.visibility = if (visible && !showPwVideoPlayer) View.VISIBLE else View.GONE },
                 factory = { ctx ->
                     FrameLayout(ctx).apply {
-                        visibility = if (visible) View.VISIBLE else View.GONE
+                        visibility = if (visible && !showPwVideoPlayer) View.VISIBLE else View.GONE
                         setBackgroundColor(AndroidColor.BLACK)
                         val container = this
                         val page = WebView(ctx).apply {
@@ -1124,7 +1129,7 @@ private fun DownloadsTab(
     var renameText by remember { mutableStateOf("") }
 
     val importableItems = downloads.filter {
-        it.file?.isFile == true || !it.savedUri.isNullOrBlank()
+        (it.file?.isFile == true || !it.savedUri.isNullOrBlank()) && it.fileName.substringAfterLast('.', "").equals("pdf", ignoreCase = true)
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
@@ -1152,7 +1157,7 @@ private fun DownloadsTab(
                     colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccentColor),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("Import Available PDFs (${importableItems.size})", fontWeight = FontWeight.SemiBold)
+                    Text("Open PDFs in Notepad (${importableItems.size})", fontWeight = FontWeight.SemiBold)
                 }
                 OutlinedButton(
                     onClick = { BackgroundDownloadManager.clearCompleted(context) },
@@ -1247,7 +1252,7 @@ private fun DownloadsTab(
                                     Spacer(Modifier.width(6.dp))
                                     Text("Rename", color = textColor, fontSize = 12.sp)
                                 }
-                                Button(
+                                if (item.fileName.substringAfterLast('.', "").equals("pdf", ignoreCase = true)) Button(
                                     onClick = {
                                         val source = item.file?.takeIf { it.exists() }?.let { Uri.fromFile(it) }
                                             ?: item.savedUri?.let { Uri.parse(it) }
@@ -1265,7 +1270,7 @@ private fun DownloadsTab(
                                 ) {
                                     Icon(XnotesIcons.importDoc, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Import to Notepad", fontSize = 12.sp)
+                                    Text("Open in Notepad", fontSize = 12.sp)
                                 }
                             }
                         }

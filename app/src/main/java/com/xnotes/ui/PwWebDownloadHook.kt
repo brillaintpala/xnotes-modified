@@ -148,6 +148,43 @@ internal fun installPwWebDownloadHook(webView: WebView) {
             window.__notepadPwDownload(href, anchor.download || '', anchor.type || (looksLikeDownload(href) ? 'application/pdf' : ''));
           }, true);
 
+          // Some PW download buttons submit a form (often POST), which a native GET downloader
+          // cannot reproduce. Fetch it inside the authenticated WebView session and stream the
+          // resulting file through the same chunked native sink used for Blob URLs.
+          document.addEventListener('submit', function(event) {
+            const form = event.target;
+            if (!form || !form.action) return;
+            const action = new URL(form.action, document.location.href).toString();
+            const submitter = event.submitter;
+            const buttonLabel = [submitter && submitter.textContent, submitter && submitter.value, form.getAttribute('aria-label')]
+              .filter(Boolean).join(' ');
+            const formDownload = form.hasAttribute('download') || form.target === '_blank' ||
+              looksLikeDownload(action) || /\b(download|save file)\b/i.test(buttonLabel);
+            if (!formDownload || !/^https?:/i.test(action)) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            const method = (form.method || 'GET').toUpperCase();
+            if (method === 'GET') {
+              const params = new URLSearchParams(new FormData(form));
+              const url = new URL(action);
+              params.forEach(function(value, key) { url.searchParams.append(key, value); });
+              window.__notepadPwDownload(url.toString(), '', 'application/octet-stream');
+              return;
+            }
+            fetch(action, {method: method, body: new FormData(form), credentials: 'include'})
+              .then(function(response) {
+                if (!response.ok) throw new Error('PW download returned HTTP ' + response.status);
+                const disposition = response.headers.get('content-disposition') || '';
+                const filename = disposition.match(/filename\*?=(?:UTF-8'')?"?([^";]+)/i);
+                const name = filename ? decodeURIComponent(filename[1].replace(/"/g, '').trim()) : 'pw-download.bin';
+                return response.blob().then(function(blob) { return streamBlob(blob, name, null).then(function() { return true; }); });
+              })
+              .catch(function(error) {
+                api.recordFailure('PW form download', String(error));
+                console.warn('Notepad PW form download failed', error);
+              });
+          }, true);
+
           window.open = function(url) {
             if (typeof url === 'string' && (url.startsWith('blob:') || url.startsWith('data:'))) {
               window.__notepadPwDownload(url, 'pw-download.bin', 'application/octet-stream');
