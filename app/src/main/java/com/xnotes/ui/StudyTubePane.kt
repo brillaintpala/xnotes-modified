@@ -2,6 +2,7 @@ package com.xnotes.ui
 
 import android.app.Activity
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioManager
@@ -74,6 +75,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.xnotes.platform.AiMessage
 import com.xnotes.platform.NvidiaAiClient
 import com.xnotes.ui.theme.LocalPalette
@@ -330,13 +336,38 @@ internal fun StudyTubeTab() {
         }
     }
 
+    var isFullscreen by remember { mutableStateOf(false) }
+
     val playing = activeStream
     if (playing != null) {
-        NativeStudyTubePlayer(
-            video = playing.first,
-            streamUrl = playing.second,
-            onClose = { activeStream = null },
-        )
+        if (isFullscreen) {
+            Dialog(
+                onDismissRequest = { isFullscreen = false },
+                properties = DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false,
+                ),
+            ) {
+                NativeStudyTubePlayer(
+                    video = playing.first,
+                    streamUrl = playing.second,
+                    isFullscreen = true,
+                    onToggleFullscreen = { isFullscreen = false },
+                    onClose = {
+                        isFullscreen = false
+                        activeStream = null
+                    },
+                )
+            }
+        } else {
+            NativeStudyTubePlayer(
+                video = playing.first,
+                streamUrl = playing.second,
+                isFullscreen = false,
+                onToggleFullscreen = { isFullscreen = true },
+                onClose = { activeStream = null },
+            )
+        }
         return
     }
 
@@ -541,12 +572,33 @@ private fun StudyThumbnail(url: String) {
 private fun NativeStudyTubePlayer(
     video: StudyVideoItem,
     streamUrl: String,
+    isFullscreen: Boolean,
+    onToggleFullscreen: () -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+
+    // True immersive landscape fullscreen when toggled ON
+    DisposableEffect(isFullscreen) {
+        if (isFullscreen && activity != null) {
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            val win = activity.window
+            WindowCompat.getInsetsController(win, win.decorView).apply {
+                hide(WindowInsetsCompat.Type.systemBars())
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        }
+        onDispose {
+            if (isFullscreen && activity != null) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                val win = activity.window
+                WindowCompat.getInsetsController(win, win.decorView).show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
 
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var isPrepared by remember { mutableStateOf(false) }
@@ -654,7 +706,7 @@ private fun NativeStudyTubePlayer(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .clip(RoundedCornerShape(12.dp))
+            .then(if (isFullscreen) Modifier else Modifier.clip(RoundedCornerShape(12.dp)))
             .background(Color.Black)
             .pointerInput(isLocked) {
                 detectTapGestures(
@@ -891,6 +943,10 @@ private fun NativeStudyTubePlayer(
                     StudyPill("Lock") {
                         isLocked = true
                         showControls = false
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    StudyPill(if (isFullscreen) "Exit Full" else "Full") {
+                        onToggleFullscreen()
                     }
                 }
 
