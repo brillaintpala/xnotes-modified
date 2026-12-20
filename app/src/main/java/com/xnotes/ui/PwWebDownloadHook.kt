@@ -39,7 +39,40 @@ private val PW_WEB_DOWNLOAD_HOOK = """
           const blobByObjectUrl = new Map();
           const heldUrls = new Set();
           const pendingRevokes = new Set();
+          const revokedBlobUrls = new Set();
           const mediaSourceUrls = window.__xnotesCreatedMediaSources || new Set();
+          let lastBlobResponse = null;
+          let lastResolvedBlob = null;
+
+          function bridgeDiagnostics(stage, href, error, blob, response) {
+            let safePageUrl = '';
+            try { safePageUrl = (document.location.origin + document.location.pathname).slice(0, 1000); } catch (_) {}
+            return JSON.stringify({
+              stage: stage,
+              pageUrl: safePageUrl,
+              pageOrigin: document.location.origin || '',
+              pageTitle: (document.title || '').slice(0, 300),
+              sourceKind: typeof href === 'string' && href.startsWith('blob:') ? 'blob' : (typeof href === 'string' && href.startsWith('data:') ? 'data' : 'unknown'),
+              sourceScheme: typeof href === 'string' ? href.split(':', 1)[0] : typeof href,
+              capturedBlob: typeof href === 'string' && blobByObjectUrl.has(href),
+              blobType: blob && blob.type ? blob.type : '',
+              blobSize: blob && Number.isFinite(blob.size) ? blob.size : 'unknown',
+              revokePending: typeof href === 'string' && pendingRevokes.has(href),
+              urlRevoked: typeof href === 'string' && revokedBlobUrls.has(href),
+              readyState: document.readyState,
+              visibilityState: document.visibilityState,
+              topFrame: window.top === window,
+              serviceWorkerControlled: !!(navigator.serviceWorker && navigator.serviceWorker.controller),
+              cacheEntries: blobByObjectUrl.size,
+              durationMs: Math.round(performance.now() - (window.__xnotesDownloadStartedAt || performance.now())),
+              userAgent: (navigator.userAgent || '').slice(0, 500),
+              httpStatus: response && response.status != null ? response.status : 'not applicable',
+              fetchStatus: response && response.status != null ? response.status : 'no response (fetch rejected)',
+              fetchResponseType: response && response.type ? response.type : '',
+              failureName: error && error.name ? error.name : 'Error',
+              failureMessage: String(error || 'unknown failure').slice(0, 1200)
+            });
+          }
           window.__xnotesCreatedMediaSources = mediaSourceUrls;
           const nativeCreate = URL.createObjectURL.bind(URL);
           const nativeRevoke = URL.revokeObjectURL.bind(URL);
@@ -58,7 +91,12 @@ private val PW_WEB_DOWNLOAD_HOOK = """
               pendingRevokes.add(url);
               return;
             }
-            blobByObjectUrl.delete(url);
+            // Keep the bounded Blob reference cache after revocation: WebView can report the
+            // anchor download asynchronously, after the page has already revoked its object URL.
+            if (blobByObjectUrl.has(url)) {
+              revokedBlobUrls.add(url);
+              while (revokedBlobUrls.size > 48) revokedBlobUrls.delete(revokedBlobUrls.values().next().value);
+            }
             mediaSourceUrls.delete(url);
             nativeRevoke(url);
           };
@@ -67,12 +105,14 @@ private val PW_WEB_DOWNLOAD_HOOK = """
             if (typeof href === 'string' && href.startsWith('blob:')) {
               heldUrls.add(href);
               const captured = blobByObjectUrl.get(href);
+              lastBlobResponse = null;
               // If document-start capture missed a URL (for example it was created in another
               // frame, before the hook initialized, or after the capture cache rolled over),
               // try reading the still-live Blob URL from the page before declaring it lost.
               const blobPromise = captured
                 ? Promise.resolve(captured)
                 : fetch(href).then(function(response) {
+                    lastBlobResponse = response;
                     if (!response.ok) throw new Error('HTTP ' + response.status);
                     return response.blob();
                   });
@@ -81,7 +121,7 @@ private val PW_WEB_DOWNLOAD_HOOK = """
               }).finally(function() {
                 heldUrls.delete(href);
                 if (pendingRevokes.delete(href)) {
-                  blobByObjectUrl.delete(href);
+                  if (blobByObjectUrl.has(href)) revokedBlobUrls.add(href);
                   nativeRevoke(href);
                 }
               });
@@ -130,29 +170,29 @@ private val PW_WEB_DOWNLOAD_HOOK = """
                   return true;
                 }
                 if (!api.write(id, base64(part.value))) {
-                  api.fail(id, 'Could not write a downloaded chunk');
                   throw new Error('Could not write a downloaded chunk');
                 }
                 return pump();
               });
             }
-            return pump().catch(function(error) {
-              api.fail(id, String(error));
-              throw error;
-            });
+            return pump();
           }
 
           window.__notepadPwDownload = function(href, name, mime) {
             if (typeof href === 'string' && /^https?:/i.test(href)) {
               return enqueueHttp(href, name, mime);
             }
+            window.__xnotesDownloadStartedAt = performance.now();
+            lastBlobResponse = null;
+            lastResolvedBlob = null;
             const id = api.begin(name || 'pw-download.bin', mime || 'application/octet-stream');
             if (!id) return Promise.resolve(false);
             return loadBlob(href).then(function(blob) {
+              lastResolvedBlob = blob;
               if (!blob.type && mime) blob = new Blob([blob], {type: mime});
               return streamBlob(blob, name || 'pw-download.bin', id);
             }).catch(function(error) {
-              api.fail(id, String(error));
+              api.fail(id, String(error), bridgeDiagnostics('BLOB_READ_OR_STREAM', href, error, lastResolvedBlob, lastBlobResponse));
               console.warn('Notepad PW download failed', error);
               return false;
             });
@@ -250,7 +290,8 @@ internal fun startPwBlobDownload(webView: WebView, url: String, fileName: String
           } else if (window.NotepadPwDownloads) {
             window.NotepadPwDownloads.recordFailure(
               ${org.json.JSONObject.quote(fileName)},
-              'PW download handler did not initialize'
+              'PW download handler did not initialize',
+              JSON.stringify({stage:'HOOK_INIT', pageUrl:document.location.origin + document.location.pathname, pageOrigin:document.location.origin, pageTitle:document.title, readyState:document.readyState, visibilityState:document.visibilityState, topFrame:window.top === window, userAgent:navigator.userAgent})
             );
           }
         })(20);

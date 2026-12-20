@@ -102,6 +102,12 @@ object BackgroundDownloadManager {
         val finalUrl: String? = null,
         val targetUri: String? = null,
     )
+    private data class FetchedText(
+        val text: String,
+        val finalUrl: String,
+        val httpStatus: Int,
+        val contentType: String?,
+    )
     private val diagnosticContexts = ConcurrentHashMap<String, DiagnosticContext>()
 
     private data class BlobSession(
@@ -290,7 +296,7 @@ object BackgroundDownloadManager {
                     val http = e as? DownloadHttpException
                     val context = diagnosticContexts[id]
                     val stage = when {
-                        e is UnsupportedOperationException || e.message.orEmpty().contains("manifest", true) || e.message.orEmpty().contains("DASH", true) -> "FORMAT"
+                        e is UnsupportedOperationException || context?.stage == "FORMAT" -> "FORMAT"
                         http != null -> "TRANSFER"
                         current.temporaryUri != null -> "SAVE"
                         e.message.orEmpty().contains("PDF", ignoreCase = true) -> "VALIDATE"
@@ -309,10 +315,20 @@ object BackgroundDownloadManager {
                             appendLine("Stage: $stage")
                             appendLine("HTTP status: ${http?.statusCode ?: context?.httpStatus ?: "not available"}")
                             appendLine("Content-Type: ${http?.contentType ?: context?.contentType ?: "not available"}")
-                            appendLine("Final URL: ${http?.finalUrl?.let(::redactUrl) ?: context?.finalUrl?.let(::redactUrl) ?: redactUrl(current.url)}")
+                            appendLine("Requested URL: ${redactUrl(current.url)}")
+                            appendLine("Final URL: ${http?.finalUrl?.let(::redactUrl) ?: context?.finalUrl?.let(::redactUrl) ?: "not available"}")
                             appendLine("Bytes received: ${current.bytesDownloaded}")
                             appendLine("Target URI: ${current.temporaryUri ?: context?.targetUri ?: destinationTreeUri ?: "not available"}")
-                            append("Exception: ${e.javaClass.simpleName}: ${e.message ?: "Download failed"}")
+                            appendLine("Exception: ${e.javaClass.name}: ${e.message ?: "Download failed"}")
+                            var cause: Throwable? = e.cause
+                            var causeDepth = 0
+                            while (causeDepth < 8) {
+                                val currentCause = cause ?: break
+                                appendLine("Caused by: ${currentCause.javaClass.name}: ${currentCause.message ?: "no message"}")
+                                cause = currentCause.cause
+                                causeDepth++
+                            }
+                            e.stackTrace.take(12).forEach { frame -> appendLine(" at $frame") }
                         },
                         temporaryUri = null,
                     )
@@ -328,7 +344,42 @@ object BackgroundDownloadManager {
         return id
     }
 
-    fun recordFailure(context: Context, fileName: String, reason: String): String {
+    private fun formatPageBridgeDiagnostics(raw: String?, destinationTreeUri: String?, bytesWritten: Long = 0L): String {
+        val details = raw?.take(8_192)?.let { runCatching { JSONObject(it) }.getOrNull() }
+        if (details == null) return buildString {
+            appendLine("Stage: PAGE BLOB CAPTURE")
+            appendLine("HTTP status: not applicable (page-owned Blob/data URL)")
+            appendLine("Content-Type: unavailable")
+            appendLine("Bytes received by app: $bytesWritten")
+            appendLine("Target URI: ${destinationTreeUri ?: "not available"}")
+            append("Browser diagnostics: not supplied by the page bridge")
+        }
+        fun value(key: String): String = details.optString(key).takeIf { it.isNotBlank() && it != "null" }?.replace('\n', ' ')?.take(700) ?: "not available"
+        return buildString {
+            appendLine("Stage: ${value("stage")}")
+            appendLine("HTTP status: ${value("httpStatus")} (page-owned Blob fetch; no normal file response when unavailable)")
+            appendLine("Content-Type: ${value("blobType")}")
+            appendLine("Bytes received by app: $bytesWritten")
+            appendLine("Page URL (query redacted): ${value("pageUrl")}")
+            appendLine("Page origin: ${value("pageOrigin")}")
+            appendLine("Page title: ${value("pageTitle")}")
+            appendLine("Source kind: ${value("sourceKind")}")
+            appendLine("Source scheme: ${value("sourceScheme")}")
+            appendLine("Captured Blob object available: ${value("capturedBlob")}")
+            appendLine("Blob MIME type: ${value("blobType")}")
+            appendLine("Blob size: ${value("blobSize")}")
+            appendLine("URL revoke deferred: ${value("revokePending")}; already revoked by page: ${value("urlRevoked")}")
+            appendLine("Document state: ${value("readyState")}; visibility: ${value("visibilityState")}")
+            appendLine("Top frame: ${value("topFrame")}; service-worker controlled: ${value("serviceWorkerControlled")}")
+            appendLine("Blob cache entries: ${value("cacheEntries")}; time to failure: ${value("durationMs")} ms")
+            appendLine("User-Agent: ${value("userAgent")}")
+            appendLine("Fetch status: ${value("fetchStatus")}; fetch response type: ${value("fetchResponseType")}")
+            appendLine("Failure name/message: ${value("failureName")}: ${value("failureMessage")}")
+            append("Target URI: ${destinationTreeUri ?: "not available"}")
+        }
+    }
+
+    fun recordFailure(context: Context, fileName: String, reason: String, pageDiagnosticsJson: String? = null, destinationTreeUri: String? = null): String {
         val app = context.applicationContext
         initialize(app)
         val id = UUID.randomUUID().toString()
@@ -340,7 +391,7 @@ object BackgroundDownloadManager {
                     url = "blob:pw-unavailable",
                     status = DownloadStatus.FAILED,
                     error = reason,
-                    diagnostics = "Stage: DISCOVERY\nHTTP status: not requested\nContent-Type: not available\nFinal URL: not available\nBytes received: 0\nTarget URI: not available\nException: NoSourceAvailable",
+                    diagnostics = formatPageBridgeDiagnostics(pageDiagnosticsJson, destinationTreeUri),
                 ),
             ) + it
         }
@@ -436,12 +487,19 @@ object BackgroundDownloadManager {
         }
     }
 
-    fun failBlobDownload(id: String, reason: String) {
+    fun failBlobDownload(id: String, reason: String, pageDiagnosticsJson: String? = null) {
         val session = blobSessions.remove(id)
         if (session != null) {
             runCatching { synchronized(session) { session.output.close() } }
             runCatching { DocumentsContract.deleteDocument(session.app.contentResolver, session.temporaryUri) }
-            updateItem(id) { it.copy(status = DownloadStatus.FAILED, error = reason, temporaryUri = null) }
+            updateItem(id) {
+                it.copy(
+                    status = DownloadStatus.FAILED,
+                    error = reason,
+                    diagnostics = formatPageBridgeDiagnostics(pageDiagnosticsJson, session.destinationTreeUri, session.bytes),
+                    temporaryUri = null,
+                )
+            }
             syncService(session.app)
         }
     }
@@ -512,9 +570,15 @@ object BackgroundDownloadManager {
             try {
                 updateItem(id) { it.copy(status = DownloadStatus.DOWNLOADING, bytesDownloaded = 0L, totalBytes = -1L, temporaryUri = null, error = null) }
                 syncService(app)
-                val (xml, manifestUrl) = fetchBoundedText(url, headers, cookies, userAgent, MAX_HLS_MANIFEST_BYTES)
+                noteDiagnostic(id, DiagnosticContext("CONNECT", finalUrl = url, targetUri = treeUri))
+                val response = fetchBoundedText(id, url, headers, cookies, userAgent, MAX_HLS_MANIFEST_BYTES, "DASH manifest")
+                if (response.contentType?.substringBefore(';')?.trim()?.equals("text/html", true) == true) {
+                    noteDiagnostic(id, DiagnosticContext("VALIDATE", response.httpStatus, response.contentType, response.finalUrl, treeUri))
+                    throw IOException("DASH manifest URL returned an HTML page instead of an MPD")
+                }
+                noteDiagnostic(id, DiagnosticContext("FORMAT", response.httpStatus, response.contentType, response.finalUrl, treeUri))
                 val manifest = try {
-                    DashManifestParser.parse(xml, manifestUrl)
+                    DashManifestParser.parse(response.text, response.finalUrl)
                 } catch (error: UnsupportedOperationException) {
                     throw error
                 } catch (error: Exception) {
@@ -915,7 +979,10 @@ object BackgroundDownloadManager {
         treeUri: String,
     ) {
         val effectiveHeaders = headers + mapOf("Accept" to "application/vnd.apple.mpegurl, application/x-mpegURL, */*;q=0.8")
-        var (manifestText, manifestUrl) = fetchBoundedText(sourceUrl, effectiveHeaders, cookies, userAgent, MAX_HLS_MANIFEST_BYTES)
+        noteDiagnostic(id, DiagnosticContext("CONNECT", finalUrl = sourceUrl, targetUri = treeUri))
+        val rootPlaylist = fetchBoundedText(id, sourceUrl, effectiveHeaders, cookies, userAgent, MAX_HLS_MANIFEST_BYTES, "HLS manifest")
+        var manifestText = rootPlaylist.text
+        var manifestUrl = rootPlaylist.finalUrl
         val master = HlsPlaylistParser.parseMaster(manifestText, manifestUrl)
         if (master != null) {
             if (master.variants.size > MAX_HLS_VARIANTS) throw IOException("HLS master has too many quality variants")
@@ -926,9 +993,10 @@ object BackgroundDownloadManager {
             if (HlsPlaylistParser.hasSeparateAudio(chosen, master)) {
                 throw IOException("This HLS video uses a separate audio track; a safe combined download is not available for this stream")
             }
-            val variant = fetchBoundedText(chosen.url, headers, cookies, userAgent, MAX_HLS_MANIFEST_BYTES)
-            manifestText = variant.first
-            manifestUrl = variant.second
+            noteDiagnostic(id, DiagnosticContext("CONNECT", finalUrl = chosen.url, targetUri = treeUri))
+            val variant = fetchBoundedText(id, chosen.url, headers, cookies, userAgent, MAX_HLS_MANIFEST_BYTES, "HLS variant playlist")
+            manifestText = variant.text
+            manifestUrl = variant.finalUrl
         }
         val playlist = try {
             HlsPlaylistParser.parseMedia(manifestText, manifestUrl)
@@ -1026,26 +1094,48 @@ object BackgroundDownloadManager {
     }
 
     private fun fetchBoundedText(
+        id: String,
         url: String,
         headers: Map<String, String>,
         cookies: String?,
         userAgent: String?,
         maxBytes: Int,
-    ): Pair<String, String> {
+        description: String,
+    ): FetchedText {
         val conn = openDownloadConnection(url, headers, cookies, userAgent)
+        val status = conn.responseCode
+        val contentType = conn.contentType
+        val finalUrl = conn.url.toString()
+        val targetUri = diagnosticContexts[id]?.targetUri
+        noteDiagnostic(id, DiagnosticContext("TRANSFER", status, contentType, finalUrl, targetUri))
+        var receivedBytes = 0L
         try {
+            if (contentType?.substringBefore(';')?.trim()?.equals("text/html", true) == true) {
+                noteDiagnostic(id, DiagnosticContext("VALIDATE", status, contentType, finalUrl, targetUri))
+                throw IOException("$description response was HTML rather than a media manifest")
+            }
             val out = ByteArrayOutputStream()
             conn.inputStream.use { input ->
                 val buffer = ByteArray(8192)
+                var lastUpdate = 0L
                 while (true) {
                     val count = input.read(buffer)
                     if (count < 0) break
-                    if (out.size() + count > maxBytes) throw IOException("HLS manifest exceeded the safe size limit")
+                    receivedBytes += count
+                    if (out.size() + count > maxBytes) throw IOException("$description exceeded the safe ${maxBytes / (1024 * 1024)} MiB size limit")
                     out.write(buffer, 0, count)
+                    val now = System.currentTimeMillis()
+                    if (now - lastUpdate >= 250L) {
+                        lastUpdate = now
+                        updateItem(id) { it.copy(bytesDownloaded = receivedBytes, totalBytes = -1L) }
+                    }
                 }
             }
-            return out.toString(Charsets.UTF_8.name()) to conn.url.toString()
+            val byteCount = out.size().toLong()
+            updateItem(id) { it.copy(bytesDownloaded = byteCount, totalBytes = -1L) }
+            return FetchedText(out.toString(Charsets.UTF_8.name()), finalUrl, status, contentType)
         } finally {
+            updateItem(id) { it.copy(bytesDownloaded = receivedBytes, totalBytes = -1L) }
             conn.disconnect()
         }
     }

@@ -1,9 +1,11 @@
 package com.xnotes.platform
 
+import android.util.Xml
 import java.io.StringReader
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import org.xml.sax.InputSource
+import org.xmlpull.v1.XmlPullParser
 import java.net.URI
 import java.time.Duration
 import kotlin.math.ceil
@@ -195,6 +197,55 @@ internal object DashManifestParser {
     }
 
     private fun parseTree(xml: String): Node {
+        // Android's XmlPullParser is the supported platform parser. DocumentBuilderFactory on some
+        // WebView/Android builds advertises an invalid "Unknown 0.0" provider and cannot parse any MPD.
+        val vmName = System.getProperty("java.vm.name").orEmpty()
+        val runtimeName = System.getProperty("java.runtime.name").orEmpty()
+        return if (vmName.contains("Dalvik", true) || runtimeName.contains("Android", true)) {
+            parseAndroidXml(xml)
+        } else {
+            parseJvmXml(xml)
+        }
+    }
+
+    private fun parseAndroidXml(xml: String): Node {
+        val parser = Xml.newPullParser().apply {
+            setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
+            setInput(StringReader(xml))
+        }
+        val stack = ArrayDeque<Node>()
+        var root: Node? = null
+        var depth = 0
+        try {
+            while (parser.eventType != XmlPullParser.END_DOCUMENT) {
+                when (parser.eventType) {
+                    XmlPullParser.START_TAG -> {
+                        if (++depth > MAX_XML_DEPTH) throw IllegalArgumentException("MPD XML is nested too deeply")
+                        val attrs = buildMap {
+                            for (index in 0 until parser.attributeCount) {
+                                put(parser.getAttributeName(index).substringAfter(':'), parser.getAttributeValue(index))
+                            }
+                        }
+                        val node = Node(parser.name, attrs)
+                        stack.lastOrNull()?.children?.add(node) ?: run { root = node }
+                        stack.addLast(node)
+                    }
+                    XmlPullParser.TEXT, XmlPullParser.CDSECT -> stack.lastOrNull()?.text?.append(parser.text)
+                    XmlPullParser.END_TAG -> {
+                        if (stack.isNotEmpty()) stack.removeLast()
+                        depth--
+                    }
+                }
+                parser.next()
+            }
+        } catch (error: Exception) {
+            throw IllegalArgumentException("Could not parse DASH MPD XML with Android XmlPullParser: ${error.message ?: error.javaClass.simpleName}", error)
+        }
+        return root ?: throw IllegalArgumentException("MPD XML has no root element")
+    }
+
+    /** Host-JVM parser keeps local unit tests independent of Android framework stubs. */
+    private fun parseJvmXml(xml: String): Node {
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = true
             isXIncludeAware = false

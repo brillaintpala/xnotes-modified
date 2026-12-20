@@ -748,11 +748,16 @@ private class PwBlobDownloadBridge(
     }
 
     @android.webkit.JavascriptInterface
-    fun recordFailure(fileName: String?, reason: String?) {
+    fun recordFailure(fileName: String?, reason: String?) = recordFailure(fileName, reason, null)
+
+    @android.webkit.JavascriptInterface
+    fun recordFailure(fileName: String?, reason: String?, diagnosticsJson: String?) {
         BackgroundDownloadManager.recordFailure(
             appContext,
             fileName ?: "PW download",
             reason ?: "PW download handler did not initialize",
+            diagnosticsJson,
+            destinationTreeUri(),
         )
     }
 
@@ -769,9 +774,9 @@ private class PwBlobDownloadBridge(
     }
 
     @android.webkit.JavascriptInterface
-    fun fail(id: String, reason: String?) {
+    fun fail(id: String, reason: String?, diagnosticsJson: String?) {
         names.remove(id)
-        BackgroundDownloadManager.failBlobDownload(id, reason ?: "Web download failed")
+        BackgroundDownloadManager.failBlobDownload(id, reason ?: "Web download failed", diagnosticsJson)
     }
 }
 
