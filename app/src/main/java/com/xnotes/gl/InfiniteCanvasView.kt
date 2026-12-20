@@ -259,18 +259,12 @@ class InfiniteCanvasView @JvmOverloads constructor(
 
     @Suppress("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val filtered = palmRejection.filter(event, com.xnotes.platform.PalmRejectionState.enabled) ?: return true
-        try {
-            if (trackFourFingerTap(filtered)) return true
-            if (trackMultiFingerTap(filtered)) return true
-            return input?.invoke(filtered) ?: super.onTouchEvent(filtered)
-        } finally {
-            if (filtered !== event) filtered.recycle()
-        }
+        if (trackFourFingerTap(event)) return true
+        if (trackMultiFingerTap(event)) return true
+        return input?.invoke(event) ?: super.onTouchEvent(event)
     }
 
     private val fingerTaps = com.xnotes.canvas.MultiFingerTap()
-    private val palmRejection = com.xnotes.platform.PalmRejectionTouchFilter(resources.displayMetrics.density)
 
     /** Fire the configured two/three-finger tap, cancelling the pinch it began; true when consumed. */
     private fun trackMultiFingerTap(e: MotionEvent): Boolean {

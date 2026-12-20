@@ -88,8 +88,6 @@ fun InfiniteToolbar(
     // Pinned outside the scrolling strip, so closing a split pane is always one tap away.
     ToolbarFrame(
         trailing = {
-            PalmRejectionToggleButton()
-            BarEndGap()
             onAskAiCrop?.let {
                 ToolbarIcon(XnotesIcons.aiSparkle, "Ask AI (Crop)") { it() }
                 BarEndGap()

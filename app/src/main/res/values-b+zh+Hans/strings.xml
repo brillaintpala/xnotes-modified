@@ -14,8 +14,6 @@
     <string name="tool_lasso">套索</string>
     <string name="tool_screenshot">截图</string>
     <string name="tool_wand">消失墨迹</string>
-    <string name="palm_rejection_on">防掌触已开启</string>
-    <string name="palm_rejection_off">防掌触已关闭</string>
     <string name="tool_tape">胶带</string>
     <string name="tool_insert_space">插入空白</string>
     <string name="tool_shape">形状</string>

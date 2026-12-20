@@ -17,8 +17,6 @@
     <string name="tool_lasso">Lasso</string>
     <string name="tool_screenshot">Screenshot</string>
     <string name="tool_wand">Disappearing ink</string>
-    <string name="palm_rejection_on">Palm rejection on</string>
-    <string name="palm_rejection_off">Palm rejection off</string>
     <string name="tool_tape">Tape</string>
     <string name="tool_insert_space">Insert space</string>
     <string name="tool_shape">Shape</string>

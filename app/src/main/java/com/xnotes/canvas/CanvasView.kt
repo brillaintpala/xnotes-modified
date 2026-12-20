@@ -160,7 +160,6 @@ class CanvasView @JvmOverloads constructor(
 
     // --- two/three-finger-tap recognition (configurable gesture actions) ---
     private val fingerTaps = MultiFingerTap()
-    private val palmRejection = com.xnotes.platform.PalmRejectionTouchFilter(resources.displayMetrics.density)
 
     init {
         isFocusableInTouchMode = true
@@ -169,15 +168,10 @@ class CanvasView @JvmOverloads constructor(
 
     @Suppress("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val filtered = palmRejection.filter(event, com.xnotes.platform.PalmRejectionState.enabled) ?: return true
-        try {
-            if (trackScrollbar(filtered)) return true
-            if (trackFourFingerTap(filtered)) return true
-            if (trackMultiFingerTap(filtered)) return true
-            return input?.invoke(filtered) ?: super.onTouchEvent(filtered)
-        } finally {
-            if (filtered !== event) filtered.recycle()
-        }
+        if (trackScrollbar(event)) return true
+        if (trackFourFingerTap(event)) return true
+        if (trackMultiFingerTap(event)) return true
+        return input?.invoke(event) ?: super.onTouchEvent(event)
     }
 
     // --- canvas scrollbar (View menu toggle; drawn in [onDraw], dragged like the sidebar's) ---
