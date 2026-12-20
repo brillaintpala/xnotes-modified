@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
@@ -117,6 +118,8 @@ fun Toolbar(
     // Pinned outside the scrolling strip, so closing a split pane is always one tap away.
     ToolbarFrame(
         trailing = {
+            PalmRejectionToggleButton()
+            BarEndGap()
             onAskAiCrop?.let {
                 ToolbarIcon(XnotesIcons.aiSparkle, "Ask AI (Crop)") { it() }
                 BarEndGap()
@@ -364,6 +367,17 @@ private const val GLIDE_LEAD = 0.65f
 private const val GLIDE_MS_PER_DP = 0.6f
 private const val GLIDE_BASE_MS = 80f
 private const val GLIDE_MAX_MS = 300
+
+/** Always available on both canvas toolbars; persists across app restarts. */
+@Composable
+internal fun PalmRejectionToggleButton() {
+    val context = LocalContext.current
+    val enabled = com.xnotes.platform.PalmRejectionState.enabled
+    val label = stringResource(if (enabled) R.string.palm_rejection_on else R.string.palm_rejection_off)
+    ToolbarIcon(XnotesIcons.select, label, active = enabled) {
+        com.xnotes.platform.PalmRejectionState.toggle(context)
+    }
+}
 
 /**
  * A toolbar button, named by a tooltip when the pen hovers it. While [active] it sits in a circle,
