@@ -1,40 +1,60 @@
 package com.xnotes.ui
 
-import android.annotation.SuppressLint
-import android.net.Uri
-import android.speech.tts.TextToSpeech
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.app.Activity
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.PlaybackParams
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.ViewGroup
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,406 +62,912 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.xnotes.platform.AiMessage
 import com.xnotes.platform.NvidiaAiClient
-import com.xnotes.ui.icons.XnotesIcons
 import com.xnotes.ui.theme.LocalPalette
 import com.xnotes.ui.theme.toComposeColor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
 
-private val STUDY_TUBE_LANGUAGES = listOf(
-    "Off" to "",
-    "Malayalam" to "ml",
-    "Hindi" to "hi",
-    "Tamil" to "ta",
-    "English" to "en",
-    "Spanish" to "es",
-    "French" to "fr",
-    "Telugu" to "te",
-)
+private val NEWPIPE_RED = Color(0xFFCD201F)
+private val PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
 
-private val ALLOWED_YT_HOSTS = listOf(
-    "m.youtube.com",
-    "www.youtube.com",
-    "youtube.com",
-    "youtu.be",
-    "accounts.google.com",
-    "consent.youtube.com",
-)
-
-private fun isAllowedStudyTubeHost(host: String?): Boolean {
-    val h = host?.lowercase() ?: return false
-    return ALLOWED_YT_HOSTS.any { h == it || h.endsWith(".$it") }
+private enum class StudyResizeMode(val label: String) {
+    FIT("Fit"),
+    FILL("Fill"),
+    ZOOM("Zoom"),
 }
 
+private data class StudyVideoItem(
+    val videoId: String,
+    val title: String,
+    val channel: String,
+    val duration: String,
+    val views: String,
+    val thumbnailUrl: String,
+)
+
 /**
- * Port of `study/gate.js` from YouTube-ReVanced-Extended:
- * intercepts video/shorts clicks before playback so Study Gate can approve educational videos
- * and block distractions, and reads live `.ytp-caption-segment` captions for translation/dubbing.
+ * Native YouTube InnerTube search (NewPipe-style, zero WebView).
  */
-private fun buildStudyGateJs(approvedId: String): String {
-    val approvedJson = JSONObject.quote(approvedId)
-    return """
-        (() => {
-          if (!['m.youtube.com','www.youtube.com'].includes(location.hostname)) return null;
-          if (!window.studyGate) {
-            const gate = window.studyGate = { approved: '', pending: null, enabled: true };
-            function identify(url) {
-              if (url.pathname === '/watch') return url.searchParams.get('v');
-              if (/^\/(shorts|live)\//.test(url.pathname)) return url.pathname.split('/')[2];
-              return null;
+private suspend fun searchYouTubeNative(query: String): List<StudyVideoItem> = withContext(Dispatchers.IO) {
+    val payload = JSONObject()
+        .put(
+            "context",
+            JSONObject().put(
+                "client",
+                JSONObject()
+                    .put("clientName", "WEB")
+                    .put("clientVersion", "2.20250101.00.00")
+                    .put("hl", "en")
+                    .put("gl", "IN"),
+            ),
+        )
+        .put("query", query)
+
+    val conn = (URL("https://www.youtube.com/youtubei/v1/search?prettyPrint=false").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        connectTimeout = 15_000
+        readTimeout = 20_000
+        doOutput = true
+        setRequestProperty("Content-Type", "application/json")
+        setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+    }
+    try {
+        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+            ?.bufferedReader()?.use { it.readText() }.orEmpty()
+        if (code !in 200..299) return@withContext emptyList()
+
+        val root = JSONObject(body)
+        val sections = root
+            .optJSONObject("contents")
+            ?.optJSONObject("twoColumnSearchResultsRenderer")
+            ?.optJSONObject("primaryContents")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents") ?: JSONArray()
+
+        val out = ArrayList<StudyVideoItem>()
+        for (i in 0 until sections.length()) {
+            val items = sections.optJSONObject(i)
+                ?.optJSONObject("itemSectionRenderer")
+                ?.optJSONArray("contents") ?: continue
+            for (j in 0 until items.length()) {
+                val vr = items.optJSONObject(j)?.optJSONObject("videoRenderer") ?: continue
+                val vid = vr.optString("videoId").trim()
+                if (vid.isEmpty()) continue
+                val title = vr.optJSONObject("title")?.optJSONArray("runs")?.optJSONObject(0)?.optString("text").orEmpty()
+                if (title.isEmpty()) continue
+                val channel = vr.optJSONObject("ownerText")?.optJSONArray("runs")?.optJSONObject(0)?.optString("text")
+                    ?: vr.optJSONObject("longBylineText")?.optJSONArray("runs")?.optJSONObject(0)?.optString("text")
+                    ?: "YouTube"
+                val duration = vr.optJSONObject("lengthText")?.optString("simpleText").orEmpty()
+                val views = vr.optJSONObject("shortViewCountText")?.optString("simpleText").orEmpty()
+                val thumb = "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
+                out.add(StudyVideoItem(vid, title, channel, duration, views, thumb))
+                if (out.size >= 25) return@withContext out
             }
-            document.addEventListener('click', event => {
-              if (!gate.enabled) return;
-              const a = event.target.closest('a[href]');
-              if (!a) return;
-              let id = null;
-              try { id = identify(new URL(a.href)); } catch (_) {}
-              if (!id || id === gate.approved) return;
-              event.preventDefault();
-              event.stopImmediatePropagation();
-              const card = a.closest('ytm-video-with-context-renderer,ytm-compact-video-renderer,ytm-video-renderer,yt-lockup-view-model,ytm-shorts-lockup-view-model');
-              const title = card?.querySelector('h3,h4,.yt-lockup-metadata-view-model__title')?.textContent || a.getAttribute('aria-label') || a.textContent || '';
-              gate.pending = [id, title.trim().slice(0, 300)];
-            }, true);
-            document.addEventListener('play', event => {
-              if (!gate.enabled) return;
-              if (event.target instanceof HTMLMediaElement) {
-                let curId = null;
-                try { curId = identify(new URL(location.href)); } catch (_) {}
-                if (!gate.approved || curId !== gate.approved) event.target.pause();
-              }
-            }, true);
-          }
-          const gate = window.studyGate;
-          gate.enabled = true;
-          gate.approved = $approvedJson;
-          const v = document.querySelector('video');
-          let curId = null;
-          try { curId = location.pathname === '/watch' ? new URL(location.href).searchParams.get('v') : null; } catch (_) {}
-          const allowed = !gate.enabled || (gate.approved && curId === gate.approved);
-          if (v && !allowed) v.pause();
-          const pending = gate.pending;
-          gate.pending = null;
-          const captions = (allowed && v && !v.paused)
-            ? Array.from(document.querySelectorAll('.ytp-caption-segment'), n => n.textContent).join(' ').slice(0, 500)
-            : '';
-          return JSON.stringify([pending, captions]);
-        })()
-    """.trimIndent()
+        }
+        out
+    } finally {
+        conn.disconnect()
+    }
 }
 
 /**
- * Integrated Study Tube tab inside Notepad's 3-tap secret menu.
- * Ported from `brillaintpala/YouTube-ReVanced-Extended` (`study/Study.java` + `study/gate.js`):
- * - Focused YouTube study player locked to YouTube domains
- * - AI Study Gate using the user's saved NVIDIA API key (blocks distractions, approves lectures)
- * - Live caption translation + optional TextToSpeech voice dubbing
+ * Native YouTube stream URL extractor (NewPipe-style InnerTube player API, zero WebView).
+ * Tries ANDROID_VR, then IOS, then ANDROID client for progressive MP4 stream.
  */
-@SuppressLint("SetJavaScriptEnabled")
+private suspend fun extractStreamUrl(videoId: String): String? = withContext(Dispatchers.IO) {
+    val clients = listOf(
+        Triple("ANDROID_VR", "1.60.19", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"),
+        Triple("IOS", "20.03.02", "com.google.ios.youtube/20.03.02 (iPhone16,2; U; CPU iOS 18_2_1 like Mac OS X;)"),
+        Triple("ANDROID", "20.03.35", "com.google.android.youtube/20.03.35 (Linux; U; Android 14) gzip"),
+    )
+    for ((clientName, clientVersion, ua) in clients) {
+        val url = runCatching {
+            val payload = JSONObject()
+                .put(
+                    "context",
+                    JSONObject().put(
+                        "client",
+                        JSONObject()
+                            .put("clientName", clientName)
+                            .put("clientVersion", clientVersion)
+                            .put("hl", "en")
+                            .put("gl", "IN"),
+                    ),
+                )
+                .put("videoId", videoId)
+                .put("contentCheckOk", true)
+                .put("racyCheckOk", true)
+
+            val conn = (URL("https://www.youtube.com/youtubei/v1/player?prettyPrint=false").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15_000
+                readTimeout = 20_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("User-Agent", ua)
+            }
+            try {
+                conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val sd = JSONObject(body).optJSONObject("streamingData") ?: return@runCatching null
+                val formats = sd.optJSONArray("formats") ?: JSONArray()
+                // Prefer highest-res progressive mp4 (has both video + audio)
+                var bestUrl: String? = null
+                var bestHeight = -1
+                for (i in 0 until formats.length()) {
+                    val f = formats.optJSONObject(i) ?: continue
+                    val u = f.optString("url").trim()
+                    if (u.isEmpty()) continue
+                    val h = f.optInt("height", 0)
+                    if (h >= bestHeight) {
+                        bestHeight = h
+                        bestUrl = u
+                    }
+                }
+                bestUrl ?: sd.optString("hlsManifestUrl").trim().takeIf { it.isNotEmpty() }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+        if (!url.isNullOrBlank()) return@withContext url
+    }
+    null
+}
+
+private fun formatDuration(ms: Long): String {
+    val totalSec = (ms.coerceAtLeast(0L) / 1000L)
+    val hours = totalSec / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return if (hours > 0) {
+        String.format(Locale.ROOT, "%d:%02d:%02d", hours, mins, secs)
+    } else {
+        String.format(Locale.ROOT, "%02d:%02d", mins, secs)
+    }
+}
+
+/**
+ * Native NewPipe-style Study Tube inside the 3-tap secret menu.
+ * Zero WebView: native YouTube search, always-active AI Study Gate, and native gesture video player.
+ */
 @Composable
 internal fun StudyTubeTab() {
     val context = LocalContext.current
-    val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
+    val palette = LocalPalette.current
 
     val textColor = palette.text.toComposeColor()
     val dimColor = palette.textDim.toComposeColor()
-    val accentColor = palette.accent.toComposeColor()
     val cardBg = palette.surface.toComposeColor()
     val borderColor = palette.border.toComposeColor()
 
     var query by remember { mutableStateOf("") }
-    var gateEnabled by remember { mutableStateOf(true) }
-    var approvedVideoId by remember { mutableStateOf("") }
-    var statusMsg by remember { mutableStateOf("Study Gate active · Tap any lecture to check") }
-    var subtitleText by remember { mutableStateOf("") }
-    var lastCaption by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<StudyVideoItem>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
     var checkingVideo by remember { mutableStateOf(false) }
+    var statusMsg by remember { mutableStateOf("Study Gate always active · Search lectures to begin") }
+    var activeStream by remember { mutableStateOf<Pair<StudyVideoItem, String>?>(null) }
 
-    var langIndex by remember { mutableStateOf(0) } // 0 = Off
-    var langMenuOpen by remember { mutableStateOf(false) }
-    var dubEnabled by remember { mutableStateOf(false) }
-
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-
-    // Android TextToSpeech for optional subtitle dubbing
-    var tts by remember { mutableStateOf<TextToSpeech?>(null) }
-    DisposableEffect(Unit) {
-        val engine = TextToSpeech(context.applicationContext) { /* ready */ }
-        tts = engine
-        onDispose {
-            runCatching {
-                engine.stop()
-                engine.shutdown()
+    fun doSearch(q: String) {
+        val clean = q.trim()
+        if (clean.isEmpty() || searching) return
+        searching = true
+        statusMsg = "Searching YouTube for \"$clean\"..."
+        scope.launch {
+            val found = runCatching { searchYouTubeNative(clean) }.getOrDefault(emptyList())
+            results = found
+            searching = false
+            statusMsg = if (found.isEmpty()) {
+                "No results found. Try another study topic."
+            } else {
+                "Found ${found.size} videos · Study Gate checks every tap"
             }
-            tts = null
         }
     }
 
-    fun evaluateStudyVideo(videoId: String, title: String) {
+    fun openWithStudyGate(item: StudyVideoItem) {
         if (checkingVideo) return
-        val apiKey = NvidiaAiClient.getApiKey(context)
-        if (apiKey.isEmpty()) {
-            // No API key configured yet — allow playback with a gentle note
-            approvedVideoId = videoId
-            statusMsg = "No NVIDIA key set (Study Gate bypassed) · Playing video"
-            webViewRef?.loadUrl("https://m.youtube.com/watch?v=${Uri.encode(videoId)}")
-            return
-        }
         checkingVideo = true
-        statusMsg = "Checking if study-related: ${title.take(45)}..."
+        statusMsg = "Study Gate checking: ${item.title.take(48)}..."
         scope.launch {
             try {
-                val prompt = "Is this YouTube video educational / study-related (lecture, math, physics, chemistry, coding, exam prep, tutorial, documentary)? " +
-                    "Reply ONLY with YES or NO.\nTitle: $title"
-                val res = NvidiaAiClient.streamChat(
-                    context = context,
-                    history = listOf(AiMessage(isUser = true, text = prompt)),
-                )
-                val approved = res.answer.trim().uppercase().startsWith("YES")
-                if (approved) {
-                    approvedVideoId = videoId
-                    statusMsg = "Approved study video · ${title.take(55)}"
-                    webViewRef?.loadUrl("https://m.youtube.com/watch?v=${Uri.encode(videoId)}")
+                val apiKey = NvidiaAiClient.getApiKey(context)
+                val approved = if (apiKey.isEmpty()) {
+                    true
                 } else {
-                    statusMsg = "Blocked distraction · ${title.take(55)}"
+                    val prompt = "Is this YouTube video educational / study-related (lecture, math, physics, chemistry, coding, exam prep, tutorial, documentary)? " +
+                        "Reply ONLY with YES or NO.\nTitle: ${item.title}\nChannel: ${item.channel}"
+                    val res = NvidiaAiClient.streamChat(
+                        context = context,
+                        history = listOf(AiMessage(isUser = true, text = prompt)),
+                    )
+                    res.answer.trim().uppercase().startsWith("YES")
+                }
+
+                if (!approved) {
+                    statusMsg = "Blocked distraction · ${item.title.take(50)}"
+                    return@launch
+                }
+
+                statusMsg = "Approved · Extracting native stream..."
+                val streamUrl = extractStreamUrl(item.videoId)
+                if (streamUrl != null) {
+                    statusMsg = "Playing · ${item.title.take(50)}"
+                    activeStream = item to streamUrl
+                } else {
+                    statusMsg = "Could not extract stream for this video. Try another lecture."
                 }
             } catch (e: Exception) {
-                // On network/rate-limit error, don't trap the user
-                approvedVideoId = videoId
-                statusMsg = "Gate check skipped (${e.message?.take(40)}) · Playing"
-                webViewRef?.loadUrl("https://m.youtube.com/watch?v=${Uri.encode(videoId)}")
+                statusMsg = "Gate/Stream error: ${e.message?.take(60)}"
             } finally {
                 checkingVideo = false
             }
         }
     }
 
-    fun translateCaption(caption: String, targetLangName: String, targetCode: String) {
-        if (NvidiaAiClient.getApiKey(context).isEmpty()) return
-        scope.launch {
-            runCatching {
-                val prompt = "Translate this YouTube lecture caption cleanly into $targetLangName. Reply with ONLY the translation:\n$caption"
-                val res = NvidiaAiClient.streamChat(
-                    context = context,
-                    history = listOf(AiMessage(isUser = true, text = prompt)),
-                )
-                val translated = res.answer.trim()
-                if (translated.isNotEmpty()) {
-                    subtitleText = translated
-                    if (dubEnabled && targetCode.isNotEmpty()) {
-                        tts?.language = Locale(targetCode)
-                        tts?.speak(translated, TextToSpeech.QUEUE_FLUSH, null, "studytube_dub")
-                    }
-                }
-            }
-        }
+    val playing = activeStream
+    if (playing != null) {
+        NativeStudyTubePlayer(
+            video = playing.first,
+            streamUrl = playing.second,
+            onClose = { activeStream = null },
+        )
+        return
     }
 
-    // Periodic 900ms Study Gate + live caption poll (mirrors Study.java)
-    LaunchedEffect(approvedVideoId, langIndex, dubEnabled) {
-        while (isActive) {
-            delay(900L)
-            val wv = webViewRef ?: continue
-            val js = buildStudyGateJs(approvedVideoId)
-            wv.evaluateJavascript(js) { raw ->
-                if (raw.isNullOrBlank() || raw == "null") return@evaluateJavascript
-                runCatching {
-                    val unquoted = JSONObject("{\"v\":$raw}").optString("v", "")
-                    if (unquoted.isBlank()) return@runCatching
-                    val arr = JSONArray(unquoted)
-                    val pending = arr.optJSONArray(0)
-                    if (pending != null && pending.length() >= 2) {
-                        val vid = pending.optString(0).trim()
-                        val title = pending.optString(1).trim()
-                        if (vid.isNotEmpty()) evaluateStudyVideo(vid, title)
-                    }
-                    val cap = arr.optString(1, "").trim()
-                    val (langName, langCode) = STUDY_TUBE_LANGUAGES[langIndex]
-                    if (langCode.isNotEmpty() && cap.isNotEmpty() && cap != lastCaption) {
-                        lastCaption = cap
-                        translateCaption(cap, langName, langCode)
-                    }
-                }
-            }
-        }
-    }
-
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 4.dp)) {
-        // Search & controls bar
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            IconButton(onClick = { webViewRef?.goBack() }, modifier = Modifier.size(34.dp)) {
-                Icon(XnotesIcons.prev, contentDescription = "Back", tint = textColor, modifier = Modifier.size(18.dp))
-            }
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Search study lectures...", fontSize = 12.5.sp) },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = textColor,
-                    unfocusedTextColor = textColor,
-                    focusedBorderColor = accentColor,
-                    unfocusedBorderColor = borderColor,
-                ),
-                modifier = Modifier.weight(1f),
-            )
-            Button(
-                onClick = {
-                    val q = query.trim()
-                    if (q.isNotEmpty()) {
-                        webViewRef?.loadUrl("https://m.youtube.com/results?search_query=${Uri.encode(q)}")
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-                shape = RoundedCornerShape(10.dp),
-            ) {
-                Text("Search", color = Color.White, fontSize = 12.sp)
-            }
-        }
-
-        Spacer(Modifier.height(6.dp))
-
-        // Study Gate + Subtitle Language + Dub controls
+    Column(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp)) {
+        // NewPipe-style Search Bar + Always-Active Gate Badge
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Study Gate always-active badge (cannot be turned off)
-            Text(
-                text = "Gate: Active",
-                color = accentColor,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(accentColor.copy(alpha = 0.14f))
-                    .border(1.dp, accentColor, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
-            )
-
-            // Subtitle Translation Language Dropdown
-            Box {
-                Text(
-                    text = "Sub: ${STUDY_TUBE_LANGUAGES[langIndex].first}",
-                    color = textColor,
-                    fontSize = 11.5.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(cardBg)
-                        .border(1.dp, borderColor, RoundedCornerShape(8.dp))
-                        .clickable { langMenuOpen = true }
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                )
-                DropdownMenu(expanded = langMenuOpen, onDismissRequest = { langMenuOpen = false }) {
-                    STUDY_TUBE_LANGUAGES.forEachIndexed { idx, (name, _) ->
-                        DropdownMenuItem(
-                            text = { Text(name, fontSize = 12.5.sp) },
-                            onClick = {
-                                langIndex = idx
-                                langMenuOpen = false
-                                if (idx == 0) {
-                                    subtitleText = ""
-                                    tts?.stop()
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-
-            // Dubbing toggle pill
-            Text(
-                text = if (dubEnabled) "Dub: ON" else "Dub: OFF",
-                color = if (dubEnabled) accentColor else dimColor,
-                fontSize = 11.5.sp,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (dubEnabled) accentColor.copy(alpha = 0.14f) else cardBg)
-                    .border(1.dp, if (dubEnabled) accentColor else borderColor, RoundedCornerShape(8.dp))
-                    .clickable {
-                        dubEnabled = !dubEnabled
-                        if (!dubEnabled) tts?.stop()
-                    }
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
-            )
-
-            Spacer(Modifier.width(4.dp))
-            Text(
-                text = statusMsg,
-                color = dimColor,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search lectures (Physics, JEE, Calculus...)", fontSize = 12.5.sp) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { doSearch(query) }),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = textColor,
+                    unfocusedTextColor = textColor,
+                    focusedBorderColor = NEWPIPE_RED,
+                    unfocusedBorderColor = borderColor,
+                ),
                 modifier = Modifier.weight(1f),
             )
-        }
-
-        if (subtitleText.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = subtitleText,
-                color = textColor,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(cardBg)
-                    .border(1.dp, accentColor.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-            )
+            Button(
+                onClick = { doSearch(query) },
+                enabled = !searching,
+                colors = ButtonDefaults.buttonColors(containerColor = NEWPIPE_RED),
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text(if (searching) "..." else "Search", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
         }
 
         Spacer(Modifier.height(6.dp))
 
-        // Embedded YouTube Study WebView
-        AndroidView(
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    settings.apply {
-                        javaScriptEnabled = true
-                        domStorageEnabled = true
-                        mediaPlaybackRequiresUserGesture = false
-                    }
-                    webChromeClient = WebChromeClient()
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                            val host = request?.url?.host
-                            if (!isAllowedStudyTubeHost(host)) {
-                                statusMsg = "Blocked external site: ${host ?: "unknown"}"
-                                return true
-                            }
-                            return false
-                        }
-                    }
-                    loadUrl("https://m.youtube.com/results?search_query=JEE+physics+chemistry+maths+lecture")
-                    webViewRef = this
-                }
-            },
+        // Always-active Study Gate status bar
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
-                .clip(RoundedCornerShape(12.dp))
-                .border(1.dp, borderColor, RoundedCornerShape(12.dp)),
+                .clip(RoundedCornerShape(8.dp))
+                .background(cardBg)
+                .border(1.dp, borderColor, RoundedCornerShape(8.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Gate: Active",
+                color = NEWPIPE_RED,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(NEWPIPE_RED.copy(alpha = 0.14f))
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+            )
+            Text(
+                text = statusMsg,
+                color = dimColor,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (searching || checkingVideo) {
+                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = NEWPIPE_RED)
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        // Quick topic chips when empty
+        if (results.isEmpty() && !searching) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(cardBg)
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text("Study Tube · Native Player", color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "NewPipe-style ad-free native YouTube client with an always-active AI Study Gate.",
+                    color = dimColor,
+                    fontSize = 12.5.sp,
+                )
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("JEE Physics", "Organic Chemistry", "Calculus").forEach { topic ->
+                        Text(
+                            text = topic,
+                            color = NEWPIPE_RED,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(NEWPIPE_RED.copy(alpha = 0.12f))
+                                .clickable {
+                                    query = topic
+                                    doSearch(topic)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(results, key = { it.videoId }) { item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(cardBg)
+                            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+                            .clickable { openWithStudyGate(item) }
+                            .padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(124.dp)
+                                .height(72.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.Black),
+                        ) {
+                            StudyThumbnail(item.thumbnailUrl)
+                            if (item.duration.isNotEmpty()) {
+                                Text(
+                                    text = item.duration,
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(4.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color(0xCC000000))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = item.title,
+                                color = textColor,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = buildString {
+                                    append(item.channel)
+                                    if (item.views.isNotEmpty()) append(" • ${item.views}")
+                                },
+                                color = dimColor,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudyThumbnail(url: String) {
+    var bmp by remember(url) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(url) {
+        bmp = withContext(Dispatchers.IO) {
+            runCatching {
+                URL(url).openStream().use { BitmapFactory.decodeStream(it) }
+            }.getOrNull()
+        }
+    }
+    val image = bmp
+    if (image != null) {
+        Image(
+            bitmap = image.asImageBitmap(),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
         )
+    }
+}
+
+@Composable
+private fun NativeStudyTubePlayer(
+    video: StudyVideoItem,
+    streamUrl: String,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    val activity = context as? Activity
+    val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+
+    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var isPrepared by remember { mutableStateOf(false) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var positionMs by remember { mutableLongStateOf(0L) }
+    var videoWidth by remember { mutableIntStateOf(16) }
+    var videoHeight by remember { mutableIntStateOf(9) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    var showControls by remember { mutableStateOf(true) }
+    var isLocked by remember { mutableStateOf(false) }
+    var isLooping by remember { mutableStateOf(false) }
+    var resizeMode by remember { mutableStateOf(StudyResizeMode.FIT) }
+    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var showSpeedMenu by remember { mutableStateOf(false) }
+
+    var seekHudText by remember { mutableStateOf<String?>(null) }
+    var hudLabel by remember { mutableStateOf<String?>(null) }
+    var hudPercent by remember { mutableFloatStateOf(0f) }
+    var currentBrightness by remember {
+        mutableFloatStateOf(
+            activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f,
+        )
+    }
+
+    LaunchedEffect(showControls, isPlaying, isLocked) {
+        if (showControls && isPlaying && !isLocked) {
+            delay(3500)
+            showControls = false
+        }
+    }
+    LaunchedEffect(seekHudText) {
+        if (seekHudText != null) {
+            delay(800)
+            seekHudText = null
+        }
+    }
+    LaunchedEffect(hudLabel, hudPercent) {
+        if (hudLabel != null) {
+            delay(900)
+            hudLabel = null
+        }
+    }
+    LaunchedEffect(isPrepared, isPlaying, mediaPlayer) {
+        while (isPrepared) {
+            mediaPlayer?.let { mp ->
+                runCatching {
+                    positionMs = mp.currentPosition.toLong()
+                    isPlaying = mp.isPlaying
+                }
+            }
+            delay(250)
+        }
+    }
+
+    val initialBrightness = remember { activity?.window?.attributes?.screenBrightness ?: -1f }
+    DisposableEffect(streamUrl) {
+        onDispose {
+            runCatching {
+                mediaPlayer?.stop()
+                mediaPlayer?.release()
+            }
+            mediaPlayer = null
+            activity?.window?.let { win ->
+                val lp = win.attributes
+                lp.screenBrightness = initialBrightness
+                win.attributes = lp
+            }
+        }
+    }
+
+    fun seekBy(deltaMs: Long) {
+        val mp = mediaPlayer ?: return
+        if (!isPrepared) return
+        val target = (mp.currentPosition.toLong() + deltaMs).coerceIn(0L, durationMs.coerceAtLeast(1L))
+        mp.seekTo(target.toInt())
+        positionMs = target
+        seekHudText = if (deltaMs > 0) "+${deltaMs / 1000}s" else "${deltaMs / 1000}s"
+    }
+
+    fun togglePlayPause() {
+        val mp = mediaPlayer ?: return
+        if (!isPrepared) return
+        if (mp.isPlaying) {
+            mp.pause()
+            isPlaying = false
+        } else {
+            mp.start()
+            isPlaying = true
+        }
+    }
+
+    fun applySpeed(speed: Float) {
+        playbackSpeed = speed
+        val mp = mediaPlayer ?: return
+        if (!isPrepared) return
+        runCatching {
+            val params: PlaybackParams = mp.playbackParams
+            params.speed = speed
+            mp.playbackParams = params
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.Black)
+            .pointerInput(isLocked) {
+                detectTapGestures(
+                    onTap = { if (!isLocked) showControls = !showControls },
+                    onDoubleTap = { offset ->
+                        if (isLocked) return@detectTapGestures
+                        if (offset.x < size.width / 2f) seekBy(-10_000L) else seekBy(10_000L)
+                    },
+                )
+            }
+            .pointerInput(isLocked) {
+                detectVerticalDragGestures { change, dragAmount ->
+                    if (isLocked) return@detectVerticalDragGestures
+                    change.consume()
+                    val delta = -dragAmount / size.height.coerceAtLeast(1)
+                    if (change.position.x < size.width / 2f) {
+                        currentBrightness = (currentBrightness + delta).coerceIn(0.05f, 1.0f)
+                        activity?.window?.let { win ->
+                            val lp = win.attributes
+                            lp.screenBrightness = currentBrightness
+                            win.attributes = lp
+                        }
+                        hudLabel = "Brightness"
+                        hudPercent = currentBrightness
+                    } else {
+                        val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVolume
+                        val nextVol = (curVol + delta).coerceIn(0f, 1f)
+                        audioManager.setStreamVolume(
+                            AudioManager.STREAM_MUSIC,
+                            (nextVol * maxVolume).toInt().coerceIn(0, maxVolume),
+                            0,
+                        )
+                        hudLabel = "Volume"
+                        hudPercent = nextVol
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        val ratio = (videoWidth.toFloat() / videoHeight.coerceAtLeast(1).toFloat()).coerceIn(0.4f, 3.0f)
+        val surfaceModifier = when (resizeMode) {
+            StudyResizeMode.FIT -> Modifier.fillMaxWidth().aspectRatio(ratio)
+            StudyResizeMode.FILL -> Modifier.fillMaxSize()
+            StudyResizeMode.ZOOM -> Modifier.fillMaxHeight().aspectRatio(ratio)
+        }
+
+        AndroidView(
+            modifier = surfaceModifier,
+            factory = { ctx ->
+                SurfaceView(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                    holder.addCallback(
+                        object : SurfaceHolder.Callback {
+                            override fun surfaceCreated(holder: SurfaceHolder) {
+                                runCatching {
+                                    mediaPlayer?.release()
+                                    val mp = MediaPlayer().apply {
+                                        setDataSource(streamUrl)
+                                        setDisplay(holder)
+                                        setOnPreparedListener { prepared ->
+                                            videoWidth = prepared.videoWidth.coerceAtLeast(1)
+                                            videoHeight = prepared.videoHeight.coerceAtLeast(1)
+                                            durationMs = prepared.duration.toLong().coerceAtLeast(0L)
+                                            isPrepared = true
+                                            prepared.isLooping = isLooping
+                                            prepared.start()
+                                            isPlaying = true
+                                        }
+                                        setOnCompletionListener {
+                                            if (!isLooping) {
+                                                isPlaying = false
+                                                showControls = true
+                                            }
+                                        }
+                                        setOnErrorListener { _, what, extra ->
+                                            errorMessage = "Stream error ($what/$extra)"
+                                            true
+                                        }
+                                        prepareAsync()
+                                    }
+                                    mediaPlayer = mp
+                                }.onFailure { err ->
+                                    errorMessage = err.message ?: "Unable to play stream"
+                                }
+                            }
+
+                            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+                            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                runCatching { mediaPlayer?.setDisplay(null) }
+                            }
+                        },
+                    )
+                }
+            },
+        )
+
+        if (!isPrepared && errorMessage == null) {
+            CircularProgressIndicator(color = NEWPIPE_RED)
+        }
+
+        errorMessage?.let { err ->
+            Column(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xCC000000))
+                    .padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(err, color = Color.White, fontSize = 13.sp)
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = onClose, colors = ButtonDefaults.buttonColors(containerColor = NEWPIPE_RED)) {
+                    Text("Back", color = Color.White)
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = seekHudText != null, enter = fadeIn(), exit = fadeOut()) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xAA000000))
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Text(seekHudText.orEmpty(), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        AnimatedVisibility(visible = hudLabel != null, enter = fadeIn(), exit = fadeOut()) {
+            Column(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xAA000000))
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("${hudLabel.orEmpty()} ${(hudPercent * 100).toInt()}%", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .width(120.dp)
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color.White.copy(alpha = 0.25f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(hudPercent.coerceIn(0f, 1f))
+                            .background(NEWPIPE_RED),
+                    )
+                }
+            }
+        }
+
+        if (isLocked) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(14.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xAA000000))
+                    .clickable {
+                        isLocked = false
+                        showControls = true
+                    }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Text("Unlock", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showControls && !isLocked,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0xBB000000), Color(0x33000000), Color(0xCC000000)),
+                        ),
+                    ),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StudyPill("←") { onClose() }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = video.title,
+                        color = Color.White,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Box {
+                        StudyPill("${playbackSpeed}x") { showSpeedMenu = true }
+                        DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }) {
+                            PLAYBACK_SPEEDS.forEach { spd ->
+                                DropdownMenuItem(
+                                    text = { Text("${spd}x") },
+                                    onClick = {
+                                        applySpeed(spd)
+                                        showSpeedMenu = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    StudyPill(resizeMode.label) {
+                        val all = StudyResizeMode.entries
+                        resizeMode = all[(resizeMode.ordinal + 1) % all.size]
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    StudyPill(if (isLooping) "Loop: On" else "Loop") {
+                        isLooping = !isLooping
+                        mediaPlayer?.isLooping = isLooping
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    StudyPill("Lock") {
+                        isLocked = true
+                        showControls = false
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x88000000))
+                            .clickable { seekBy(-10_000L) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("-10s", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(CircleShape)
+                            .background(NEWPIPE_RED)
+                            .clickable { togglePlayPause() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(if (isPlaying) "❚❚" else "▶", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x88000000))
+                            .clickable { seekBy(10_000L) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("+10s", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    val maxDur = durationMs.coerceAtLeast(1L).toFloat()
+                    Slider(
+                        value = positionMs.coerceIn(0L, durationMs.coerceAtLeast(1L)).toFloat(),
+                        onValueChange = { positionMs = it.toLong() },
+                        onValueChangeFinished = { if (isPrepared) mediaPlayer?.seekTo(positionMs.toInt()) },
+                        valueRange = 0f..maxDur,
+                        colors = SliderDefaults.colors(
+                            thumbColor = NEWPIPE_RED,
+                            activeTrackColor = NEWPIPE_RED,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.3f),
+                        ),
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(formatDuration(positionMs), color = Color.White, fontSize = 12.sp)
+                        Text(formatDuration(durationMs), color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudyPill(label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0x88000000))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     }
 }
