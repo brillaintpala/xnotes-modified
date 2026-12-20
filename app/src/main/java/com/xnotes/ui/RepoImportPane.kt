@@ -192,7 +192,10 @@ internal fun RepoImportPane(
                 )
             }
             if (studyTubeVisited) {
-                StudyTubeTab(visible = containerVisible && activeTab == RepoImportTab.STUDY_TUBE)
+                StudyTubeTab(
+                    visible = containerVisible && activeTab == RepoImportTab.STUDY_TUBE,
+                    destinationTreeUri = editor.browseRoot,
+                )
             }
             when (activeTab) {
                 RepoImportTab.GITHUB -> GitHubTab(

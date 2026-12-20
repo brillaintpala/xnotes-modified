@@ -4,6 +4,7 @@ package com.xnotes.ui
 import android.annotation.SuppressLint
 import android.net.Uri
 import android.speech.tts.TextToSpeech
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -56,6 +57,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.xnotes.platform.AiMessage
+import com.xnotes.platform.BackgroundDownloadManager
+import com.xnotes.platform.YouTubeStreamResolver
 import com.xnotes.platform.NvidiaAiClient
 import com.xnotes.ui.icons.XnotesIcons
 import com.xnotes.ui.theme.LocalPalette
@@ -63,6 +66,7 @@ import com.xnotes.ui.theme.toComposeColor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -90,6 +94,20 @@ private val ALLOWED_YT_HOSTS = listOf(
 private fun isAllowedStudyTubeHost(host: String?): Boolean {
     val h = host?.lowercase() ?: return false
     return ALLOWED_YT_HOSTS.any { h == it || h.endsWith(".$it") }
+}
+
+private fun studyTubeVideoId(rawUrl: String?): String? {
+    val url = rawUrl ?: return null
+    val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
+    if (!isAllowedStudyTubeHost(uri.host)) return null
+    val path = uri.pathSegments
+    val candidate = when {
+        uri.path == "/watch" -> uri.getQueryParameter("v")
+        uri.host.equals("youtu.be", ignoreCase = true) -> path.firstOrNull()
+        path.size >= 2 && path[0] in setOf("shorts", "live", "embed", "v") -> path[1]
+        else -> null
+    }
+    return candidate?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{6,20}")) }
 }
 
 /**
@@ -158,7 +176,7 @@ private fun buildStudyGateJs(approvedId: String): String {
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-internal fun StudyTubeTab(visible: Boolean = true) {
+internal fun StudyTubeTab(visible: Boolean = true, destinationTreeUri: String? = null) {
     val context = LocalContext.current
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -176,6 +194,7 @@ internal fun StudyTubeTab(visible: Boolean = true) {
     var lastCaption by remember { mutableStateOf("") }
     var lastRequestedCaption by remember { mutableStateOf("") }
     var checkingVideo by remember { mutableStateOf(false) }
+    var resolvingDownload by remember { mutableStateOf(false) }
 
     var langIndex by remember { mutableStateOf(0) } // 0 = Off
     var langMenuOpen by remember { mutableStateOf(false) }
@@ -257,6 +276,45 @@ internal fun StudyTubeTab(visible: Boolean = true) {
                 webViewRef?.loadUrl("https://m.youtube.com/watch?v=${Uri.encode(videoId)}")
             } finally {
                 checkingVideo = false
+            }
+        }
+    }
+
+    fun downloadCurrentYouTubeVideo() {
+        if (resolvingDownload) return
+        val selectedFolder = destinationTreeUri?.takeIf { it.isNotBlank() }
+        if (selectedFolder == null) {
+            statusMsg = "Choose a download folder on the Home tab first"
+            return
+        }
+        val videoId = studyTubeVideoId(webViewRef?.url) ?: approvedVideoId.takeIf { it.matches(Regex("[A-Za-z0-9_-]{6,20}")) }
+        if (videoId == null) {
+            statusMsg = "Open a YouTube video before downloading"
+            return
+        }
+        val watchUrl = "https://www.youtube.com/watch?v=${Uri.encode(videoId)}"
+        resolvingDownload = true
+        statusMsg = "Resolving YouTube video stream…"
+        scope.launch {
+            try {
+                val stream = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    YouTubeStreamResolver.resolve(watchUrl)
+                }
+                BackgroundDownloadManager.enqueueUrl(
+                    context = context,
+                    url = stream.streamUrl,
+                    suggestedFileName = stream.fileName,
+                    headers = mapOf("Referer" to watchUrl),
+                    cookies = CookieManager.getInstance().getCookie(stream.streamUrl),
+                    userAgent = webViewRef?.settings?.userAgentString,
+                    mimeType = stream.mimeType,
+                    destinationTreeUri = selectedFolder,
+                )
+                statusMsg = "Queued ${stream.resolution} download · check Downloads"
+            } catch (error: Exception) {
+                statusMsg = "YouTube download failed: ${error.message?.take(100) ?: error.javaClass.simpleName}"
+            } finally {
+                resolvingDownload = false
             }
         }
     }
@@ -355,6 +413,14 @@ internal fun StudyTubeTab(visible: Boolean = true) {
                 shape = RoundedCornerShape(10.dp),
             ) {
                 Text("Search", color = Color.White, fontSize = 12.sp)
+            }
+            Button(
+                onClick = { downloadCurrentYouTubeVideo() },
+                enabled = !resolvingDownload,
+                colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text(if (resolvingDownload) "…" else "↓ Save", color = Color.White, fontSize = 12.sp, maxLines = 1)
             }
         }
 

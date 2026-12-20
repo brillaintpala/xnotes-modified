@@ -86,6 +86,7 @@ android {
     }
 
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -111,6 +112,8 @@ kotlin {
 // Keep ART baseline profiles enabled for faster cold startup and smoother Compose scrolling.
 
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
+    implementation("com.github.teamnewpipe:NewPipeExtractor:v0.27.2")
     implementation(project(":feature-hourly"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.webkit)
