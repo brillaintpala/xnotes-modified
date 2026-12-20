@@ -388,6 +388,7 @@ object NvidiaAiClient {
         onPhase: (AiRequestPhase) -> Unit = {},
         onThinkingDelta: (String) -> Unit = {},
         onAnswerDelta: (String) -> Unit = {},
+        allowDegradedModelFallback: Boolean = true,
     ): StreamResult = withContext(Dispatchers.IO) {
         val apiKey = getApiKey(context)
         if (apiKey.isEmpty()) {
@@ -459,10 +460,41 @@ object NvidiaAiClient {
                 val errBody = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
                 val bodyMsg = runCatching {
                     val o = JSONObject(errBody)
-                    o.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() && it != "null" }
+                    val error = o.opt("error")
+                    val nestedMessage = (error as? JSONObject)?.optString("message")
+                    nestedMessage?.takeIf { it.isNotBlank() && it != "null" }
+                        ?: (error as? String)?.takeIf { it.isNotBlank() && it != "null" }
                         ?: o.optString("detail").takeIf { it.isNotBlank() && it != "null" }
+                        ?: o.optString("message").takeIf { it.isNotBlank() && it != "null" }
                         ?: o.optString("title").takeIf { it.isNotBlank() && it != "null" }
                 }.getOrNull()
+                val fallbackAllowedStatus = code != 401 && code != 403 && code != 429
+                if (allowDegradedModelFallback && fallbackAllowedStatus &&
+                    NvidiaSseParser.isModelUnavailableMessage(bodyMsg)
+                ) {
+                    val candidates = if (image != null) getCachedVisionModels(context) else getCachedTextModels(context)
+                    val fallbackModel = candidates.firstOrNull { it != model }
+                    if (fallbackModel != null) {
+                        if (image != null && isVisionModel(currentModel)) {
+                            setModel(context, fallbackModel)
+                        } else if (image != null) {
+                            setVisionModel(context, fallbackModel)
+                        } else {
+                            setModel(context, fallbackModel)
+                        }
+                        _usage.update { it.copy(lastRequestStatus = "HTTP $code; switching from unavailable model") }
+                        onPhase(AiRequestPhase.FALLBACK)
+                        return@withContext streamChat(
+                            context = context,
+                            history = history,
+                            image = image,
+                            onPhase = onPhase,
+                            onThinkingDelta = onThinkingDelta,
+                            onAnswerDelta = onAnswerDelta,
+                            allowDegradedModelFallback = false,
+                        )
+                    }
+                }
                 val retryAfter = _usage.value.retryAfterSeconds
                 throw IOException(NvidiaSseParser.mapHttpError(code, model, retryAfter, bodyMsg))
             }

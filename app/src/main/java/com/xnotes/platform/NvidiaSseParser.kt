@@ -34,6 +34,7 @@ enum class AiRequestPhase(val label: String) {
     ERROR("Error"),
     RATE_LIMITED("Rate limited"),
     CANCELLED("Cancelled"),
+    FALLBACK("Selected model unavailable; trying another model..."),
 }
 
 sealed class SseEvent {
@@ -200,6 +201,15 @@ class NvidiaSseParser {
                 retryAfterSeconds = if (rateLimited) retryAfter else null,
                 isRateLimited = rateLimited,
             )
+        }
+
+        /** NVIDIA may temporarily mark an otherwise valid inference function/model as degraded. */
+        fun isModelUnavailableMessage(message: String?): Boolean {
+            val text = message?.lowercase().orEmpty()
+            return text.contains("degraded") ||
+                text.contains("cannot be invoked") ||
+                text.contains("temporarily unavailable") ||
+                text.contains("model unavailable")
         }
 
         /** Maps HTTP status codes to clear, user-friendly error messages without leaking secrets. */

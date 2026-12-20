@@ -143,6 +143,14 @@ class NvidiaSseParserTest {
     }
 
     @Test
+    fun degradedNvidiaModelError_isRecognizedForFallback() {
+        assertTrue(NvidiaSseParser.isModelUnavailableMessage("Function is degraded and cannot be invoked"))
+        assertTrue(NvidiaSseParser.isModelUnavailableMessage("Model temporarily unavailable"))
+        assertFalse(NvidiaSseParser.isModelUnavailableMessage("Invalid API key"))
+        assertFalse(NvidiaSseParser.isModelUnavailableMessage(null))
+    }
+
+    @Test
     fun httpErrorMapping_coversAllStandardCodes() {
         assertTrue(NvidiaSseParser.mapHttpError(401, "m", null, null).contains("401"))
         assertTrue(NvidiaSseParser.mapHttpError(403, "m", null, null).contains("403"))
