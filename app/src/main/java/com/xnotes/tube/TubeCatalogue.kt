@@ -141,7 +141,7 @@ object TubeCatalogue {
     private suspend fun <T> read(block: () -> T): T = withContext(Dispatchers.IO) {
         try {
             block()
-        } catch (e: Exception) {
+        } catch (e: Throwable) { // errors too: the extractor runs scripts of YouTube's, which can overflow the stack
             throw if (e is TubeException) e else TubeException(reason(e), e)
         }
     }

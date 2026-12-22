@@ -58,7 +58,10 @@ object TubePlayer {
         private set
 
     private var streams: TubeStreams? = null
+
+    /** The adverts of this video still to be skipped, and the video they were asked for. */
     private var adverts: List<LongRange> = emptyList()
+    private var advertsOf: TubeVideo? = null
     private var ticker: Job? = null
 
     /** Whether the way out was taken: YouTube's playlist for its files, H.264 for every other codec. */
@@ -146,6 +149,7 @@ object TubePlayer {
         this.video = video
         this.streams = streams
         adverts = emptyList()
+        advertsOf = null
         playlist = false
         plain = false
         renewedAt = 0
@@ -160,11 +164,19 @@ object TubePlayer {
         // Not before: a pause notes down the place reached, which until here is the last video's.
         player.playWhenReady = !hidden
         TubeCaptions.open(context, streams.captions)
+        findAdverts()
+        startService()
+    }
+
+    /** Has SponsorBlock say where this video's adverts are. It is asked once, and not at all while they are to be played. */
+    private fun findAdverts() {
+        val video = video ?: return
+        if (!skipping || advertsOf === video) return
+        advertsOf = video
         scope.launch {
             val found = SponsorSegments.of(video.id)
             if (this@TubePlayer.video === video) adverts = found
         }
-        startService()
     }
 
     /** Has [TubeService] take over the playback once the app leaves the screen. Android only lets it start before that. */
@@ -279,6 +291,7 @@ object TubePlayer {
     fun setSkipAdverts(on: Boolean) {
         skipping = on
         app?.let { prefs(it).edit().putBoolean(KEY_SKIP, on).apply() }
+        findAdverts()
     }
 
     /** Turns the video down while its captions are read out over it. */
@@ -324,6 +337,7 @@ object TubePlayer {
         video = null
         streams = null
         adverts = emptyList()
+        advertsOf = null
         playing = false
         loading = false
         ended = false
