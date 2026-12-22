@@ -21,7 +21,7 @@ jobs:
           - {part: tube, api: 34}
           - {part: ai, api: 34}
           - {part: tube, api: 28}
-          - {part: ai, api: 28}
+          - {part: old, api: 28}
           - {part: tube, api: 36}
           - {part: ai, api: 36}
           - {part: upgrade, api: 34}

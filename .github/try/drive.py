@@ -73,8 +73,23 @@ def tap(n):
     time.sleep(0.7)
 
 
+def keyboard():
+    """Whether the on-screen keyboard is up."""
+    return bool(re.search('mInputShown=true|mIsInputViewShown=true', sh('dumpsys input_method')))
+
+
+def keyboard_away():
+    if keyboard():
+        sh('input keyevent 4')
+        time.sleep(1)
+
+
 def press(pattern, secs=15, which=0):
     hits = wait(pattern, secs)
+    if not hits and keyboard():
+        say('  the keyboard is in the way')
+        keyboard_away()
+        hits = wait(pattern, 6)
     if not hits:
         raise RuntimeError(f'nothing to press: {pattern}')
     tap(hits[which])
@@ -190,6 +205,18 @@ echo trusted $(ls $SYSTEM | wc -l)
     say('proxy: ' + sh('id -u; sh /data/local/tmp/trust.sh 2>&1').strip().replace('\n', ' ')[-300:])
 
 
+def online():
+    """Waits for the emulator's network, which does not always come up again by itself."""
+    for i in range(6):
+        if ' 0% packet loss' in sh('ping -c 1 -W 2 10.0.2.2'):
+            say(f'network: up, attempt {i + 1}')
+            return
+        sh('svc wifi disable; svc data disable; sleep 2; svc wifi enable; svc data enable')
+        time.sleep(8)
+    say('network: down')
+
+
+API = int(sh('getprop ro.build.version.sdk').strip() or 0)
 exec(open('.github/try/stages.py').read())
 
 say('device ' + sh('getprop ro.build.version.sdk').strip() + ' ' + sh('wm size').strip())
@@ -198,6 +225,7 @@ for setting in ('window_animation_scale', 'transition_animation_scale'):
 sh('settings put secure show_ime_with_hard_keyboard 0')
 sh('settings put secure immersive_mode_confirmations confirmed')
 trust()
+online()
 sh('logcat -b all -c; logcat -G 8M')
 if PART != 'upgrade':
     say('install: ' + adb('install', '-g', 'apk/Notepad-All-Versions-com.zui.notes.apk', timeout=240).decode(errors='replace').strip()[-200:])

@@ -3,7 +3,7 @@ send it videos, and NVIDIA wants a key. Media, captions and answers are made her
 
 standin.py media DIR     makes the media
 standin.py serve DIR     answers on 127.0.0.1:8899"""
-import base64, glob, http.server, json, os, re, shutil, struct, subprocess, sys, threading, time, urllib.parse
+import base64, glob, http.server, json, os, re, shutil, socket, struct, subprocess, sys, threading, time, urllib.parse
 
 PORT = 8899
 SECONDS = 300
@@ -150,7 +150,8 @@ So the fringes are **1.2 mm** apart."""
 
 PAGE = """<html><head><meta name=viewport content="width=device-width"></head><body style="font:18px sans-serif">
 <h2>A page of books</h2><p><a href="/book/1">A book</a></p><p><a href="https://files.standin.test/d3/Wave%20Optics%20Notes.pdf?token=1">Wave Optics Notes (PDF)</a></p>
-<p><a href="https://elsewhere.test/">Another site</a></p></body></html>"""
+<p><a href="https://elsewhere.test/">Another site</a></p><div style="height:900px"></div>
+<p><input placeholder="Search the books" style="font:18px sans-serif;width:300px"></p><p>The end of the page</p></body></html>"""
 
 
 def pdf(pages, padding):
@@ -253,6 +254,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else:
                 text = '\n'.join(re.sub(r'^(\d+)\. .*', r'\1. പ്രകാശം ഒരു തരംഗമായി പരക്കുന്നു, വരി \1', l) for l in asked.split('\n'))
             return self.send(200, 'application/json', dict(choices=[dict(message=dict(role='assistant', content=text))]))
+        roles = [m['role'] for m in body['messages'] if m['role'] != 'system']
+        print('chat: ' + ' '.join(roles) + ' | ' + asked[:120].replace('\n', ' / '), flush=True)
+        if any(a == b for a, b in zip(roles, roles[1:])):  # as Gemma's and Mistral's templates do
+            return self.send(400, 'application/json', dict(detail='Conversation roles must alternate user/assistant/user/assistant/...'))
+        if 'refuse' in asked and 'again' not in asked:
+            return self.send(500, 'application/json', dict(detail='Something went wrong here.'))
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.send_header('Transfer-Encoding', 'chunked')
@@ -272,7 +279,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     delta(reasoning_content=word + ' ')
                     time.sleep(0.05)
             for part in range(2 if 'long' in asked else 1):
-                for piece in re.findall(r'\S+\s*|\s+', ANSWER):
+                pieces = re.findall(r'\S+\s*|\s+', ANSWER)
+                for i, piece in enumerate(pieces):
+                    if 'break off' in asked and i > len(pieces) // 3:
+                        self.close_connection = True
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                        return
                     delta(content=piece)
                     time.sleep(0.03)
                 if part == 0 and 'long' in asked:  # a pause, in which the screen can be read while it still answers

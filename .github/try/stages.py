@@ -1,5 +1,6 @@
 def back(n=1):
     for _ in range(n):
+        keyboard_away()  # which the first Back would only close
         sh('input keyevent 4')
         time.sleep(0.8)
 
@@ -11,12 +12,15 @@ def field(which=0):
     tap(hits[which])
 
 
-def fill(which, text):
+def fill(which, text, lines=False):
     field(which)
     sh('input keyevent --longpress 123')
     for _ in range(3):
         sh('input keyevent ' + '67 ' * 30)
     write(text)
+    if API < 30 and not lines:
+        sh('input keyevent 61')  # on Android 9 nothing can be read off the screen while a caret blinks
+        time.sleep(0.4)
 
 
 def status():
@@ -124,7 +128,7 @@ def watch(i=0, secs=40):
     return False
 
 
-@stage('tube', 'ai')
+@stage('tube', 'ai', 'old')
 def first_start():
     launch()
     press('^Use App Storage$', 40)
@@ -373,7 +377,7 @@ def over_a_note():
     time.sleep(1.5)
     shot('chats-and-video', texts=False)
     follow(2)
-    back(2)
+    back()
     if not match(dump(), '^Full screen$'):
         shot('no-video')
     press('^Full screen$')
@@ -446,11 +450,20 @@ def swiped_away():
     resume()
     time.sleep(6)
     a = media()
+    was = alive()
     sh('input keyevent 187')
     time.sleep(2)
     shot('recents', texts=False)
     sh('input swipe 640 420 640 20 150')
     time.sleep(3)
+    if media():
+        say('  the swipe opened it instead, so its task is removed as a swipe would')
+        sh('input keyevent 3')
+        time.sleep(1)
+        say(f'  still there: {media()}')
+        task = re.search(r'taskId=(\d+): ' + re.escape(PKG), sh('am stack list'))
+        say('  ' + (sh(f'am stack remove {task.group(1)}').strip() or 'removed') if task else '  no task')
+        time.sleep(3)
     say(f'  was {a}, after the swipe: session {media()}, process {alive() or "gone"}')
     shot('swiped', texts=False)
     sh('input keyevent 3')
@@ -476,28 +489,86 @@ def swiped_away():
         say(f'  opened again at {media()}')
 
 
+def turn(rotation):
+    sh(f'settings put system accelerometer_rotation 0; settings put system user_rotation {rotation}')
+    time.sleep(3)
+
+
+def size():
+    return Image.open(io.BytesIO(picture())).size
+
+
+def middle():
+    """The middle of the player in its pane."""
+    tab = match(dump(), '^Study Tube$')
+    w, h = size()
+    return ((tab[0].box[0] if tab else w // 2) + w) // 2 if w > h else w // 2, ((tab[0].box[3] if tab else h // 3) + h) // 2
+
+
+def video_in_pane(words='young double slit experiment lecture'):
+    """Has a video playing in Study Tube's own player."""
+    launch()
+    for _ in range(4):
+        if match(dump(), '^New$|^Study Tube$'):
+            break
+        back()
+    if match(dump(), '^Study Tube$'):
+        if not match(dump(), '^Search$'):
+            return
+        look_for(words)
+    else:
+        open_study_tube(words)
+    watch(1)
+    time.sleep(2)
+
+
 @stage('tube')
-def as_a_phone():
-    sh('wm size 1080x2280; wm density 420')
-    time.sleep(4)
-    shot('phone-player', texts=False)
-    follow(4)
+def turned():
+    """Full turns a tablet held upright to landscape, and back."""
+    video_in_pane()
+    turn(1)
+    say(f'  upright: {size()}')
+    shot('upright', texts=False)
     pause()
     if not match(dump(), '^Full$'):
-        sh('input tap 540 900')
-        time.sleep(1)
-    shot('phone-controls')
-    hits = match(dump(), r'^1(\.0)?x$')
-    if hits:
-        tap(hits[0])
-        shot('phone-speeds', texts=False)
-        back()
+        tap(middle())
+    shot('upright-controls')
     press('^Full$')
     time.sleep(3)
-    shot('phone-full')
+    say(f'  full: {size()}')
+    shot('upright-full', texts=False)
     back()
-    time.sleep(2)
-    shot('phone-left-full', texts=False)
+    time.sleep(3)
+    say(f'  left: {size()}')
+    shot('upright-left', texts=False)
+    turn(0)
+
+
+@stage('tube')
+def as_a_phone():
+    video_in_pane()
+    sh('wm size 1080x2280; wm density 420')
+    for rotation, name in ((0, 'phone'), (1, 'phone-sideways')):
+        turn(rotation)
+        resume()
+        time.sleep(3)
+        shot(name + '-player', texts=False)
+        pause()
+        if not match(dump(), '^Full$'):
+            tap(middle())
+        shot(name + '-controls')
+        hits = match(dump(), r'^1(\.0)?x$')
+        if hits:
+            tap(hits[0])
+            shot(name + '-speeds', texts=False)
+            back()
+        press('^Full$')
+        time.sleep(3)
+        shot(name + '-full')
+        back()
+        time.sleep(2)
+        shot(name + '-left-full', texts=False)
+    turn(0)
     back()
     time.sleep(1)
     shot('phone-lists')
@@ -551,6 +622,7 @@ def ai_settings():
 
 @stage('ai')
 def more_settings():
+    keyboard_away()
     for i in range(3):
         sh('input swipe 900 650 900 250 300')
         time.sleep(0.8)
@@ -563,7 +635,8 @@ def more_settings():
 
 
 def ask(text, button='^Send$'):
-    fill(-1, text)
+    keyboard_away()
+    fill(-1, text, lines=True)
     press(button)
 
 
@@ -619,6 +692,7 @@ def stop_and_queue():
 def reasoning():
     press('^AI Settings$')
     time.sleep(0.8)
+    keyboard_away()
     for _ in range(4):
         if match(dump(), '^High$'):
             break
@@ -653,6 +727,28 @@ def web_search():
     shot('searched')
     say('  search: ' + ' / '.join(l[9:900] for l in asked('tavily')))
     press('^Search: ON$')
+
+
+@stage('ai')
+def broken_off():
+    """An answer that stops halfway, a question that gets none, and the one after it."""
+    press('^New chat$')
+    ask('Please break off halfway')
+    answered()
+    time.sleep(1)
+    for _ in range(3):
+        sh('input swipe 900 420 900 250 150')
+    time.sleep(1)
+    shot('broken-off')
+    ask('Now refuse this')
+    answered()
+    time.sleep(1)
+    shot('refused')
+    ask('And again, what is light?')
+    answered()
+    time.sleep(1)
+    shot('after-a-refusal')
+    say('  what was sent: ' + ' // '.join(l for l in open('out/standin.log').read().split('\n') if l.startswith('chat: '))[-700:])
 
 
 @stage('ai')
@@ -763,8 +859,12 @@ def captions_by_ai():
         tap(hits[0])
 
 
-@stage('ai')
+@stage('ai', 'old')
 def pull_from_web():
+    if not match(dump(), '^Pull from Web$'):
+        n = max(wait('^Notepad$'), key=lambda n: n.x)
+        sh(f'input tap {n.x} {n.y}; input tap {n.x} {n.y}; input tap {n.x} {n.y}')
+        time.sleep(1.2)
     press('^Pull from Web$')
     time.sleep(5)
     shot('web')
@@ -783,49 +883,281 @@ def pull_from_web():
     shot('imported')
 
 
-@stage('ai')
-def with_a_keyboard():
-    sh('settings put secure show_ime_with_hard_keyboard 1')
-    hits = match(dump(), 'Wave Optics Notes')
+def open_note_of_pdf():
+    launch()
+    for _ in range(5):
+        if match(dump(), '^New$'):
+            break
+        back()
+    hits = match(dump(), '^Wave Optics Notes$|^untitled_1$')
     if hits:
         tap((hits[0].x, hits[0].y - 90))
     time.sleep(3)
+
+
+@stage('ai')
+def with_a_keyboard():
+    sh('settings put secure show_ime_with_hard_keyboard 1')
+    open_note_of_pdf()
     shot('note-of-the-pdf', texts=False)
     press('^AI Chats$')
     time.sleep(1)
     press('^New chat$')
     time.sleep(0.6)
+    box = [n for n in dump() if 'EditText' in n.cls][-1]
+    measured(lambda: (tap(box), time.sleep(2)), 'the keyboard opens over a note')
+    say(f'  keyboard up: {keyboard()}')
+    shot('ai-with-keyboard')
+    fill(-1, 'What is on this page?', lines=True)
+    shot('typed-with-keyboard')
+    send = match(dump(), '^Send$')
+    say(f'  Send while the keyboard is up: {send[0].box if send else "not to be seen"}')
+    if send:
+        tap(send[0])
+        time.sleep(3)
+        shot('sent-with-keyboard', texts=False)
+        answered()
+        shot('answered-with-keyboard', texts=False)
+    keyboard_away()
+    press('^AI Settings$')
+    time.sleep(0.8)
+    for i in range(4):
+        if len([n for n in dump() if 'EditText' in n.cls]) > 1:
+            break
+        sh('input swipe 900 650 900 350 300')
+        time.sleep(0.6)
     field(-1)
     time.sleep(2)
-    shot('ai-with-keyboard', texts=False)
-    fill(-1, 'What is on this page?')
-    shot('typed-with-keyboard', texts=False)
+    say(f'  keyboard up: {keyboard()}')
+    shot('last-setting-with-keyboard')
+    keyboard_away()
     back(2)
+
+
+@stage('ai')
+def dialogs_with_a_keyboard():
+    press('^Split screen$')
+    time.sleep(1.5)
+    field(0)
+    time.sleep(2)
+    write('wave')
+    shot('split-picker-with-keyboard')
+    keyboard_away()
+    back()
+    for _ in range(4):
+        if match(dump(), '^New$'):
+            break
+        back()
+    n = max(wait('^Notepad$'), key=lambda n: n.x)
+    sh(f'input tap {n.x} {n.y}; input tap {n.x} {n.y}; input tap {n.x} {n.y}')
+    time.sleep(1.2)
+    press('^Downloads')
+    press('^Rename$')
+    time.sleep(1)
+    field(0)
+    time.sleep(2)
+    shot('rename-with-keyboard')
+    keyboard_away()
+    back()
+
+
+@stage('ai')
+def secret_menu_with_a_keyboard():
+    press('^Pull from Web$')
+    time.sleep(4)
+    for _ in range(4):
+        sh('input swipe 770 650 770 250 200')
+    time.sleep(1)
+    field(-1)
+    time.sleep(2)
+    write('optics')
+    time.sleep(1)
+    shot('web-with-keyboard')
+    keyboard_away()
+    press('^GitHub$')
+    press('^IIT-JEE-Materials$')
+    hits = wait(r'\d+ PDF|limit|ould not|ailed', 60)
+    say(f'  scan: {hits[0].text[:90] if hits else None}')
+    if len([n for n in dump() if 'EditText' in n.cls]) > 2:
+        fill(-1, 'optics')
+        time.sleep(1)
+        shot('github-search-with-keyboard')
+        for _ in range(6):
+            sh('input swipe 770 380 770 120 120')
+        time.sleep(1)
+        shot('github-end-with-keyboard')
+    keyboard_away()
     sh('settings put secure show_ime_with_hard_keyboard 0')
+    for _ in range(4):
+        if match(dump(), '^New$'):
+            break
+        back()
+
+
+@stage('ai')
+def ai_as_a_phone():
+    sh('wm size 1080x2280; wm density 420')
+    turn(0)
+    open_note_of_pdf()
+    shot('phone-note', texts=False)
+    hits = match(dump(), '^AI Chats$')
+    for _ in range(4):
+        tools = match(dump(), '^Pen$|^Pan$|^Eraser$|^Lasso$|^Ruler$|^Text$')
+        if hits or not tools:
+            break
+        sh(f'input swipe 900 {tools[0].y} 200 {tools[0].y} 300')
+        time.sleep(0.8)
+        hits = match(dump(), '^AI Chats$')
+    if not hits:
+        raise RuntimeError('no AI Chats on a phone')
+    tap(hits[0])
+    time.sleep(1)
+    shot('phone-chats')
+    press('^New chat$')
+    ask('Explain fringe width')
+    time.sleep(2)
+    shot('phone-answering')
+    answered()
+    time.sleep(1)
+    shot('phone-answer')
+    press('^AI Settings$')
+    time.sleep(1)
+    shot('phone-ai-settings')
+    sh('wm size reset; wm density reset')
+    time.sleep(2)
+
+
+@stage('old')
+def ai_on_an_old_android():
+    """Read off the screen only while no field has a caret in it."""
+    press('^New$')
+    press('^New Note$')
+    time.sleep(1.5)
+    press('^Create$')
+    time.sleep(3)
+    press('^AI Chats$')
+    time.sleep(1)
+    press('^AI Settings$')
+    time.sleep(1)
+    fill(0, 'nvapi-standin')
+    press('^Select model$')
+    time.sleep(4)
+    shot('models')
+    fill(-1, 'nemo 120')
+    shot('models-nemo-120')
+    back()
+    for _ in range(4):
+        if match(dump(), '^Save$'):
+            break
+        sh('input swipe 900 650 900 250 300')
+        time.sleep(0.8)
+    press('^Save$')
+    time.sleep(1)
+    for text, button in (('Explain fringe width', '^Send$'), ('A blue and yellow sky', '^Gen Image$')):
+        nodes = dump()
+        go, history = match(nodes, button)[0], match(nodes, '^Chat history$')[0]
+        fill(-1, text, lines=True)
+        tap(go)
+        for i in range(3):
+            time.sleep(1.5)
+            shot(f'answering-{i}', texts=False)
+        time.sleep(12)
+        shot('answered', texts=False)
+        tap(history)
+        time.sleep(1)
+        shot('history')
+        press('^Explain fringe width')
+        time.sleep(2)
+        shot('chat-again')
+    back()
+    for _ in range(3):
+        if match(dump(), '^New$'):
+            break
+        back()
 
 
 # ---- From the version before
 
 def install(apk, *how):
-    return adb('install', *how, apk, timeout=240).decode(errors='replace').strip().replace('\n', ' ')[-300:]
+    r = subprocess.run(['adb', 'install', *how, apk], capture_output=True, timeout=240)
+    return (r.stdout + b' ' + r.stderr).decode(errors='replace').strip().replace('\n', ' ')[-300:]
 
 
-def cpu():
-    """Seconds of processor time the app has used."""
-    f = sh(f'cat /proc/{alive()}/stat').rsplit(')', 1)[-1].split()
-    return (int(f[11]) + int(f[12])) / 100 if len(f) > 12 else 0
+def threads():
+    """Seconds of processor time each of the app's threads has used."""
+    out = {}
+    for line in sh(f'cat /proc/{alive()}/task/*/stat 2>/dev/null').split('\n'):
+        m = re.match(r'(\d+) \((.*)\) \S+ (.*)', line)
+        if m:
+            f = m.group(3).split()
+            out[m.group(1), m.group(2)] = (int(f[10]) + int(f[11])) / 100
+    return out
+
+
+def frame_times():
+    """How long the last frames kept the main thread, and the one that draws, in milliseconds."""
+    ui, draw = [], []
+    for block in sh(f'dumpsys gfxinfo {PKG} framestats').split('---PROFILEDATA---')[1::2]:
+        lines = [l.rstrip(',').split(',') for l in block.strip().split('\n')]
+        at = {n: i for i, n in enumerate(lines[0])}
+        for l in lines[1:]:
+            try:
+                v = lambda n: int(l[at[n]])
+                if l[0] == '0' and v('FrameCompleted') > 0:
+                    ui.append((v('SyncQueued') - v('HandleInputStart')) / 1e6)
+                    draw.append((v('FrameCompleted') - v('SyncStart')) / 1e6)
+            except (KeyError, IndexError, ValueError):
+                pass
+    of = lambda xs, p: sorted(xs)[min(len(xs) - 1, int(len(xs) * p))] if xs else 0
+    return f'{len(ui)} frames: main thread {of(ui, .5):.1f} ms, 90th {of(ui, .9):.1f}; drawing {of(draw, .5):.1f} ms, 90th {of(draw, .9):.1f}'
 
 
 def measured(what, name):
     """Does what, then says what it cost."""
     sh(f'dumpsys gfxinfo {PKG} reset')
-    before, t = cpu(), time.time()
+    before, t = threads(), time.time()
     what()
-    used, took = cpu() - before, time.time() - t
-    stats = sh(f'dumpsys gfxinfo {PKG}')
+    after, took = threads(), time.time() - t
+    used = sorted(((s - before.get(k, 0), k[1]) for k, s in after.items()), reverse=True)
     memory = re.search(r'TOTAL(?: PSS)?:?\s+(\d+)', sh(f'dumpsys meminfo {PKG}'))
-    say(f'  {name}: {used:.1f}s of processor in {took:.1f}s, memory {int(memory.group(1)) // 1024 if memory else "?"} MB, ' +
-        ', '.join(re.findall(r'(?:Total frames rendered|Janky frames|50th percentile|90th percentile): [^\n]+', stats)[:4]))
+    say(f'  {name}: {sum(u for u, _ in used):.1f}s of processor in {took:.1f}s (' + ', '.join(f'{n} {u:.2f}' for u, n in used[:6] if u > 0.03) +
+        f'), memory {int(memory.group(1)) // 1024 if memory else "?"} MB, {frame_times()}')
+
+
+def idle(name):
+    time.sleep(3)
+    measured(lambda: time.sleep(8), name + ', left alone')
+
+
+def scrolled(name):
+    def go():
+        for y1, y2 in ((650, 250), (650, 250), (650, 250), (250, 650), (650, 250), (250, 650)):
+            sh(f'input swipe 770 {y1} 770 {y2} 250')
+            time.sleep(0.5)
+    measured(go, name)
+
+
+def secret_menu(name):
+    """The two long lists there."""
+    n = max(wait('^Notepad$'), key=lambda n: n.x)
+    sh(f'input tap {n.x} {n.y}; input tap {n.x} {n.y}; input tap {n.x} {n.y}')
+    time.sleep(1.2)
+    press('^GitHub$')
+    time.sleep(0.5)
+    t = time.time()
+    press('^IIT-JEE-Materials$')
+    hits = wait(r'\d+ PDF|limit|ould not|ailed', 60)
+    say(f'  {name} scan: {time.time() - t:.1f}s, {hits[0].text[:90] if hits else None}')
+    if len([n for n in dump() if 'EditText' in n.cls]) > 2:
+        fill(-1, 'e')
+        keyboard_away()
+    shot(name + '-github')
+    scrolled(name + ' GitHub list')
+    press('^Study Tube$')
+    look_for('wave optics class 12 physics')
+    shot(name + '-tube')
+    scrolled(name + ' lecture list')
+    idle(name + ' lecture list')
 
 
 def starts(name):
@@ -836,7 +1168,8 @@ def starts(name):
 def a_long_answer(name):
     """The same question to both versions, and the cost of its answer."""
     press('^New chat$')
-    fill(-1, 'Explain fringe width in detail')
+    fill(-1, 'Explain fringe width in detail', lines=True)
+    keyboard_away()
     send = match(dump(), '^Send$')[0]
 
     def go():
@@ -870,6 +1203,7 @@ def the_old_app():
         sh(f'input stylus swipe {330 + i * 60} 250 {360 + i * 60} 330 120; input stylus swipe {360 + i * 60} 330 {390 + i * 60} 250 120')
     time.sleep(1)
     shot('old-note', texts=False)
+    idle('old note')
     press('^AI Chats$')
     time.sleep(1)
     press('^AI Settings$')
@@ -891,10 +1225,17 @@ def the_old_app():
     shot('old-answer')
     a_long_answer('old answer')
     shot('old-long-answer', texts=False)
-    back(2)
-    if not match(dump(), '^New$'):
+    idle('old chat')
+    for _ in range(4):
+        if match(dump(), '^New$'):
+            break
         back()
     shot('old-home')
+    idle('old home')
+    try:
+        secret_menu('old')
+    except RuntimeError as e:
+        say(f'  the old secret menu: {e!r}')
     starts('old')
 
 
@@ -910,6 +1251,7 @@ def the_new_app():
         tap((hits[0].x, hits[0].y - 90))
     time.sleep(3)
     shot('new-note', texts=False)
+    idle('new note')
     press('^AI Chats$')
     time.sleep(3)
     shot('new-chats')
@@ -926,11 +1268,15 @@ def the_new_app():
     say('  asked NVIDIA: ' + ' / '.join(l[9:140] for l in asked('api.nvidia')[-4:]))
     a_long_answer('new answer')
     shot('new-long-answer', texts=False)
-    back(2)
-    if not match(dump(), '^New$'):
+    idle('new chat')
+    for _ in range(4):
+        if match(dump(), '^New$'):
+            break
         back()
-    open_study_tube('wave optics class 12 physics')
+    idle('new home')
+    secret_menu('new')
     watch()
     follow(4)
     shot('video-after-the-upgrade', texts=False)
+    idle('new video')
     starts('new')
