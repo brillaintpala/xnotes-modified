@@ -41,6 +41,7 @@ import com.xnotes.platform.DeviceEntry
 import com.xnotes.platform.DeviceFiles
 import com.xnotes.ui.icons.XnotesIcons
 import com.xnotes.ui.theme.LocalPalette
+import com.xnotes.ui.theme.toComposeColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File

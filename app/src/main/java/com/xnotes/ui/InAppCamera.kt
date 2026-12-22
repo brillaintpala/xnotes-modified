@@ -502,7 +502,7 @@ private class Camera2Capture(
     }
 
     /** The preview size to draw: nearest the view's shape, at least 720p where one fits. */
-    private fun choosePreviewSize(sizes: List<Size>, viewW: Int, viewH: Int): Size {
+    private fun choosePreviewSize(sizes: Array<out Size>, viewW: Int, viewH: Int): Size {
         if (viewW == 0 || viewH == 0) return sizes[0]
         val viewAspect = viewW.toDouble() / viewH
         val near = sizes.filter { abs(it.width.toDouble() / it.height - viewAspect) < 0.05 }
