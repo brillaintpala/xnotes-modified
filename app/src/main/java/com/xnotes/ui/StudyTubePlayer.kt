@@ -152,7 +152,7 @@ private fun formatDuration(ms: Long): String {
  */
 @Composable
 internal fun StudyTubeOverlay(editor: Editor) {
-    val covered = !editor.tabs.home && (editor.noteOpen || editor.secondary?.noteOpen == true)
+    val covered = editor.homeCovered
     SideEffect { TubePlayer.paneCovered = covered }
     if (TubePlayer.video == null) return
     when (TubePlayer.place) {
@@ -615,10 +615,15 @@ private fun HudCard(hud: Hud?) {
         modifier = Modifier
             .clip(RoundedCornerShape(if (shown.level == null) 20.dp else 14.dp))
             .background(Color(0xAA000000))
-            .padding(horizontal = 20.dp, vertical = 10.dp),
+            .padding(horizontal = if (shown.level == null) 20.dp else 18.dp, vertical = if (shown.level == null) 10.dp else 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(shown.text, color = Color.White, fontSize = if (shown.level == null) 18.sp else 14.sp, fontWeight = FontWeight.Bold)
+        Text(
+            text = shown.text,
+            color = Color.White,
+            fontSize = if (shown.level == null) 18.sp else 14.sp,
+            fontWeight = if (shown.level == null) FontWeight.Bold else FontWeight.SemiBold,
+        )
         if (shown.level != null) {
             Spacer(Modifier.height(8.dp))
             Box(

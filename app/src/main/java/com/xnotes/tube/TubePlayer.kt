@@ -448,14 +448,14 @@ object TubePlayer {
         val advert = adverts.firstOrNull { at in it } ?: return
         adverts = adverts - setOf(advert)
         seekTo(advert.last)
-        notice = "Skipped an advert"
+        if (!hidden && place != TubePlace.MINI) notice = "Skipped an advert"
     }
 
     /** Keeps the place reached for the next time; the start, once the end is close. */
     private fun remember() {
         val video = video ?: return
         val player = exo ?: return
-        if (live || player.playbackState == Player.STATE_IDLE) return
+        if (live) return
         val at = player.currentPosition
         AudioPositions.put(key(video), if (ended || durationMs > 0 && at > durationMs - NEAR_END_MS) 0 else at.toInt())
     }
@@ -466,7 +466,7 @@ object TubePlayer {
 
     const val SEEK_MS = 10_000L
     private const val WIDE = 16f / 9f
-    private const val BACK_BUFFER_MS = 30_000
+    private const val BACK_BUFFER_MS = 20_000
     private const val TICK_MS = 200L
     private const val NEAR_END_MS = 10_000L
 

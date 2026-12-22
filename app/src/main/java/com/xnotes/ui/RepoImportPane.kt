@@ -91,6 +91,9 @@ internal fun showDownloadsNext() {
     ImporterState.tab = RepoImportTab.DOWNLOADS
 }
 
+/** Whether a note is open over Home and its menus, which stay in place under it; the Back button is the note's then. */
+internal val Editor.homeCovered: Boolean get() = !tabs.home && (noteOpen || secondary?.noteOpen == true)
+
 private class GitHubState {
     var repoInput by mutableStateOf("")
     var panToken by mutableStateOf("")
@@ -185,12 +188,14 @@ internal fun RepoImportPane(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (activeTab) {
                 RepoImportTab.GITHUB -> GitHubTab(
+                    covered = editor.homeCovered,
                     onDownloadsStarted = { activeTab = RepoImportTab.DOWNLOADS },
                 )
                 RepoImportTab.WEB -> PullFromWebTab(
+                    covered = editor.homeCovered,
                     onDownloadStarted = { /* stays in web view; top-right pill shows live progress */ },
                 )
-                RepoImportTab.STUDY_TUBE -> StudyTubeTab()
+                RepoImportTab.STUDY_TUBE -> StudyTubeTab(covered = editor.homeCovered)
                 RepoImportTab.DOWNLOADS -> DownloadsTab(
                     editor = editor,
                     downloads = downloads,
@@ -233,6 +238,7 @@ private const val QUICK_REPO_JEE = "https://github.com/rishabnayakai28/IIT-JEE-M
 
 @Composable
 private fun GitHubTab(
+    covered: Boolean,
     onDownloadsStarted: () -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -323,7 +329,7 @@ private fun GitHubTab(
 
     val subFolders = folderEntries.first
     val directFiles = folderEntries.second
-    BackHandler(enabled = searchQuery.isBlank() && currentFolder.isNotEmpty()) { currentFolder = currentFolder.substringBeforeLast('/', "") }
+    BackHandler(enabled = !covered && searchQuery.isBlank() && currentFolder.isNotEmpty()) { currentFolder = currentFolder.substringBeforeLast('/', "") }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -576,6 +582,7 @@ private fun GitHubTab(
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun PullFromWebTab(
+    covered: Boolean,
     onDownloadStarted: () -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -583,7 +590,7 @@ private fun PullFromWebTab(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
     var bannerMsg by remember { mutableStateOf<String?>(null) }
-    BackHandler(enabled = canGoBack) { webViewRef?.goBack() }
+    BackHandler(enabled = canGoBack && !covered) { webViewRef?.goBack() }
 
     val textColor = palette.text.toComposeColor()
     val dimColor = palette.textDim.toComposeColor()

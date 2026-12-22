@@ -235,7 +235,7 @@ internal object StudyTube {
  * the AI Study Gate. The video opened takes the pane's place until it is made small.
  */
 @Composable
-internal fun StudyTubeTab() {
+internal fun StudyTubeTab(covered: Boolean) {
     DisposableEffect(Unit) {
         TubePlayer.paneOpen = true
         onDispose { TubePlayer.paneOpen = false }
@@ -254,7 +254,7 @@ internal fun StudyTubeTab() {
     val borderColor = palette.border.toComposeColor()
 
     val listing = StudyTube.listings.lastOrNull()
-    BackHandler(enabled = StudyTube.listings.size > 1) { StudyTube.back() }
+    BackHandler(enabled = StudyTube.listings.size > 1 && !covered) { StudyTube.back() }
 
     fun search() {
         keyboard?.hide()
