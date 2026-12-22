@@ -74,16 +74,20 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v0.9.19-notepad-lite"
+          TAG="v0.9.20-notepad-lite"
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$TAG" Notepad-Lite-com.zui.notes.apk \
             --target "${{ github.sha }}" \
-            --title "Notepad Lite (com.zui.notes) v0.9.19" \
+            --title "Notepad Lite (com.zui.notes) v0.9.20" \
             --notes "Optimized **Notepad Lite** release APK (\`com.zui.notes\`, \`arm64-v8a\` + \`armeabi-v7a\`):
           - **Study Tube rebuilt into the app** on NewPipe's extractor: search videos, playlists and channels, AI Study Gate, and a small window that plays over your notes, in the background and with the screen off
           - **Player**: quality and soundtrack choice, \`0.5x\`–\`2.0x\` speed, translated subtitles and dubbing, Fit/Fill/Zoom, Loop, Lock, and sponsor skipping
           - **NVIDIA AI Assistant**: model picker with search, withdrawn models replaced and models your account cannot use answered by stand-ins, a chat that stays above the keyboard, and answers that are kept when the connection breaks
-          - **Triple-tap Notepad** in the top-right corner for the secret menu: GitHub PDF Importer, Pull from Web (\`annas-archive.is\`), Study Tube, and Downloads
+          - **Built-in file explorer** for import and export — app and shared storage browsed in the app, no external picker apps
+          - **Pull from Web opens every library on open-slum.org** — Anna's Archive, Library Genesis, Z-Library, Sci-Hub, Randombook and more, with their external download servers allowed and distraction sites blocked
+          - **In-app camera** on Open Camera's capture path: preview, tap-to-focus, flash and a shutter without leaving the app
+          - **Study Tube stays off until an NVIDIA API key is set** — no key, no Study Gate, no video
+          - **Triple-tap Notepad** in the top-right corner for the secret menu: GitHub PDF Importer, Pull from Web (every open-slum.org library), Study Tube, and Downloads
 
           $INSTALL_NOTE"
 
@@ -93,13 +97,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v0.9.19-notepad-all-versions"
+          TAG="v0.9.20-notepad-all-versions"
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$TAG" Notepad-All-Versions-com.zui.notes.apk \
             --target "${{ github.sha }}" \
-            --title "Notepad All Versions (com.zui.notes) v0.9.19" \
+            --title "Notepad All Versions (com.zui.notes) v0.9.20" \
             --notes "Universal **All-Versions** release APK (\`com.zui.notes\`) supporting all PDFium-compatible Android ABIs (\`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`, Android 8.0–16):
           - **Study Tube rebuilt into the app** on NewPipe's extractor, with AI Study Gate, translated subtitles, dubbing, sponsor skipping, and a small window that plays over your notes and in the background
+          - **Built-in file explorer**, every open-slum.org library in Pull from Web, an in-app camera on Open Camera's capture path, and Study Tube gated on an NVIDIA API key
           - **NVIDIA AI Assistant** with a searchable model picker, stand-ins for models your account cannot use, offline KaTeX v0.19.1, PDF Importer, and split-screen \`+\` picker
 
           $INSTALL_NOTE"
