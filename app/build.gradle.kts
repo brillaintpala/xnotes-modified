@@ -55,6 +55,10 @@ android {
             // APK at ~12MB instead of ~30MB, at the cost of extract-on-install.
             useLegacyPackaging = true
         }
+        resources {
+            // Notes jsoup leaves in its jar.
+            excludes += setOf("META-INF/README.md", "META-INF/CHANGES", "META-INF/COPYRIGHT")
+        }
     }
 
     // F-Droid rejects the AGP dependency-metadata block in the APK signing block.
@@ -92,6 +96,8 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        // NewPipe Extractor calls parts of Java that Android only has from version 13 on.
+        isCoreLibraryDesugaringEnabled = true
     }
 
     buildFeatures {
@@ -113,6 +119,8 @@ kotlin {
 // Keep ART baseline profiles enabled for faster cold startup and smoother Compose scrolling.
 
 dependencies {
+    coreLibraryDesugaring(libs.desugar.jdk.libs)
+
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
@@ -131,6 +139,8 @@ dependencies {
     implementation(libs.latex.parser)
     implementation(libs.latex.renderer)
     implementation(libs.bundles.commonmark)
+    implementation(libs.bundles.media3)
+    implementation(libs.newpipe.extractor)
     debugImplementation(libs.androidx.ui.tooling)
 
     testImplementation(libs.junit)

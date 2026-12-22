@@ -252,16 +252,17 @@ object NvidiaAiClient {
                 payload.remove("chat_template_kwargs") // a model that does not know the switch refuses the whole request
                 exchange(CHAT_ENDPOINT, apiKey, payload, model)
             }
-            val message = JSONObject(body).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+            val message = runCatching { JSONObject(body) }.getOrNull()?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
             val content = message?.takeUnless { it.isNull("content") }?.optString("content").orEmpty()
             content.substringAfterLast("</think>").trim()
         }
 
     /**
      * Asks a decision model a yes/no question about [state] and returns how likely yes is, from 0 to
-     * 1. These models answer in one step, where a chat model writes its answer out.
+     * 1, or null when its answer holds no score. These models answer in one step, where a chat model
+     * writes its answer out.
      */
-    suspend fun decide(context: Context, model: String, state: String, question: String, yes: String, no: String): Double =
+    suspend fun decide(context: Context, model: String, state: String, question: String, yes: String, no: String): Double? =
         withContext(Dispatchers.IO) {
             val apiKey = getApiKey(context)
             if (apiKey.isEmpty()) throw IOException("Add your NVIDIA API key in NVIDIA AI settings first.")
@@ -270,10 +271,9 @@ object NvidiaAiClient {
                 .put("instructions", question)
                 .put("criteria", JSONObject().put("true", yes).put("false", no))
             val payload = JSONObject().put("model", model).put("state", state).put("questions", JSONObject().put("answer", asked))
-            val answer = JSONObject(exchange(DECISION_ENDPOINT, apiKey, payload, model)).optJSONObject("answers")?.optJSONObject("answer")
-            val score = answer?.optDouble("noul") ?: Double.NaN
-            if (score.isNaN()) throw IOException("'$model' gave no usable decision.")
-            score.coerceIn(0.0, 1.0)
+            val body = exchange(DECISION_ENDPOINT, apiKey, payload, model)
+            val score = runCatching { JSONObject(body).getJSONObject("answers").getJSONObject("answer").getDouble("noul") }.getOrNull()
+            score?.takeIf { !it.isNaN() }?.coerceIn(0.0, 1.0)
         }
 
     private suspend fun exchange(url: String, apiKey: String, payload: JSONObject, model: String): String {

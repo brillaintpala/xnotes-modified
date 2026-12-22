@@ -180,6 +180,12 @@ object NvidiaModels {
         return total
     }
 
+    private val SIZE = Regex("(\\d+(\\.\\d+)?)b\\b")
+
+    /** [models] by the size their ids state, those that state none last. A small model answers a small question sooner. */
+    fun smallestFirst(models: List<NvidiaModel>): List<NvidiaModel> =
+        models.sortedBy { SIZE.find(it.id.lowercase())?.groupValues?.get(1)?.toDouble() ?: Double.MAX_VALUE }
+
     /** Whether [query] is an id typed in full, so a model NVIDIA serves but does not list can still be used. */
     fun isTypedId(query: String): Boolean = Regex("[\\w.-]+/[\\w.:-]+").matches(query.trim())
 

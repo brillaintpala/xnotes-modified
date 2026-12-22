@@ -99,6 +99,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.xnotes.R
 import com.xnotes.canvas.StylusButtonLatch
+import com.xnotes.tube.TubePlayer
 import com.xnotes.ui.DialogButton
 import com.xnotes.ui.Editor
 import com.xnotes.ui.Toolbar
@@ -195,7 +196,8 @@ class EditorActivity : ComponentActivity() {
             val context = LocalContext.current
             // The tabs hear of every document the panes show, the restored session's included.
             val ed = remember { Editor(context).also { editor = it; it.tabs } }
-            LaunchedEffect(ed.fullscreen) { applyFullscreen(ed.fullscreen) }
+            // A Study Tube video over the whole screen hides the bars too, and leaves them as they were.
+            LaunchedEffect(ed.fullscreen, TubePlayer.fullscreen) { applyFullscreen(ed.fullscreen || TubePlayer.fullscreen) }
             LaunchedEffect(ed.palette.desk, ed.palette.isDark) { tintSystemBars(ed.palette.desk.toComposeColor().toArgb(), light = !ed.palette.isDark) }
             var ready by remember { mutableStateOf(false) }
             // The Classic icon launches on its glitch loader instead of holding the system splash.
@@ -234,6 +236,7 @@ class EditorActivity : ComponentActivity() {
                                 com.xnotes.ui.XnotesLoader()
                             }
                         }
+                        com.xnotes.ui.StudyTubeOverlay(ed)
                         com.xnotes.ui.EyedropperOverlay()
                     }
                 }
@@ -307,7 +310,7 @@ class EditorActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus) StylusButtonLatch.releaseKey() // a held pen key's key-up may not come back to this window
-        if (hasFocus && editor?.fullscreen == true) applyFullscreen(true) // re-hide transient bars after they swipe in
+        if (hasFocus && (editor?.fullscreen == true || TubePlayer.fullscreen)) applyFullscreen(true) // re-hide transient bars after they swipe in
     }
 
     override fun onPause() {
@@ -320,15 +323,17 @@ class EditorActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    // Playback never goes on with xnotes off screen; a split window that only lost focus is still on it.
+    // A note's playback never goes on with xnotes off screen; a split window that only lost focus is still on it.
     override fun onStart() {
         super.onStart()
+        TubePlayer.setHidden(false)
         editor?.returnedToApp()
     }
 
     override fun onStop() {
         super.onStop()
         com.xnotes.ui.AudioPlayback.pause()
+        TubePlayer.setHidden(true) // a lecture does go on, as sound alone
         // The last moment Android lets a foreground service start, which a PDF's export runs under.
         editor?.leftApp()
     }

@@ -9028,13 +9028,14 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
 
     /**
      * The volume keys, when Preferences make them turn pages: up for the previous page, down for
-     * the next, one page a press. They keep the volume while a recording plays or no note is up.
+     * the next, one page a press. They keep the volume while a recording or a Study Tube video plays
+     * or no note is up.
      */
     fun onVolumeKey(e: android.view.KeyEvent): Boolean {
         val up = e.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP
         if (!up && e.keyCode != android.view.KeyEvent.KEYCODE_VOLUME_DOWN) return false
         if (!settings.prefs.volumeKeysTurnPages || !noteOpen || canvasOpen) return false
-        if (AudioPlayback.session?.playing == true) return false
+        if (AudioPlayback.session?.playing == true || com.xnotes.tube.TubePlayer.playing) return false
         if (e.action == android.view.KeyEvent.ACTION_DOWN && e.repeatCount == 0) {
             if (up) prevPage() else nextPage()
         }

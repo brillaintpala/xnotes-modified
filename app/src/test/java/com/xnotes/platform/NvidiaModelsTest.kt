@@ -134,4 +134,12 @@ class NvidiaModelsTest {
         assertEquals("Nemotron 3.5 Super VL 120B", NvidiaModels.displayName("nvidia/nemotron-3.5-super-vl-120b-a12b"))
         assertEquals("GLM 5.3 Flash", NvidiaModels.displayName("z-ai/glm-5.3-flash"))
     }
+
+    @Test fun `small questions go to the smallest models first`() {
+        val ids = listOf("nvidia/nemotron-3-ultra-550b-a55b", "poolside/laguna-xs-2.1", "google/gemma-3n-e4b-it", "google/gemma-3-12b-it")
+        assertEquals(
+            listOf("google/gemma-3n-e4b-it", "google/gemma-3-12b-it", "nvidia/nemotron-3-ultra-550b-a55b", "poolside/laguna-xs-2.1"),
+            NvidiaModels.smallestFirst(ids.map { NvidiaModel(it) }).map { it.id },
+        )
+    }
 }
