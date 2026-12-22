@@ -1322,7 +1322,8 @@ private fun EditorScreen(
                 Box(Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxSize()) {
                         if (com.xnotes.ui.stripShown(tabs, editor.tray)) com.xnotes.ui.TabBar(editor, tabBar, onClose = ::closeTabs)
-                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                        // The keyboard over the AI sheet is the sheet's: the panes behind it would only be redrawn at every step of its way up.
+                        Box(Modifier.weight(1f).fillMaxWidth().then(if (aiSheetOpen) Modifier.consumeWindowInsets(WindowInsets.ime) else Modifier)) {
                             CompositionLocalProvider(
                                 com.xnotes.ui.LocalClosePaneLabel provides if (tabs.enabled) R.string.tab_out_of_split else R.string.close_pane,
                             ) { SplitHost(editor, actions) }
