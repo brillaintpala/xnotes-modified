@@ -1,0 +1,20 @@
+Open Camera
+===========
+
+The in-app camera (app/src/main/java/com/xnotes/ui/InAppCamera.kt) ports capture logic from
+Open Camera by Mark Harman:
+
+    https://sourceforge.net/p/opencamera/code/
+    https://opencamera.org.uk/
+
+Specifically its CameraController2 handling: the JPEG ImageReader standing beside the preview
+surface, stills captured with continuous-picture autofocus, and the JPEG rotation computed from
+the sensor's orientation and the lens' facing (getJpegRotation).
+
+Open Camera is free and open source software licensed under the GNU General Public License
+version 3 (GPL-3.0). This APK is distributed under the GPL-3.0 as a whole (see
+newpipe-extractor.txt and the README), so the port is covered by the same license. The complete
+GPL-3.0 text is available at <https://www.gnu.org/licenses/gpl-3.0.html>; Open Camera's own
+source is at the SourceForge link above.
+
+Copyright (C) Open Camera contributors, primarily Mark Harman.

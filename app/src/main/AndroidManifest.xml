@@ -10,6 +10,13 @@
          Android 13 and later also ask whether that service may show its notification. -->
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The in-app camera previews and shoots without leaving the app; without it, the photo
+         button falls back to the device's camera app (which needs no permission from us). -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- The built-in file explorer browses shared storage: all of it on Android 11+, a runtime
+         permission on Android 9-10 (requestLegacyExternalStorage makes it stick there). -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Photos come from the camera app, which needs no permission here. Declaring CAMERA would take
          that away: Android then refuses to open the camera app until the user has granted it. -->
@@ -41,6 +48,7 @@
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:requestLegacyExternalStorage="true"
         android:largeHeap="true"
         android:supportsRtl="false"
         android:theme="@style/Theme.Xnotes">

@@ -105,3 +105,5 @@ cd xnotes-android
 Released under the [MIT License](LICENSE).
 
 Study Tube is built on [NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor), which is licensed under the [GPL-3.0](app/src/main/assets/licenses/newpipe-extractor.txt), so an APK that contains it is distributed under the GPL-3.0 as a whole.
+
+The in-app camera ports capture logic from [Open Camera](https://sourceforge.net/p/opencamera/code/) (Mark Harman), also under the [GPL-3.0](app/src/main/assets/licenses/opencamera.txt).

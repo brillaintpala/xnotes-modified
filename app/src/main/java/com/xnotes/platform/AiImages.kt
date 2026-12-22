@@ -16,6 +16,16 @@ import java.io.InputStream
 object AiImages {
     private const val MAX_PX = 2048
 
+    /** [bmp] scaled down to at most [MAX_PX] on its long side — the size [load] hands back. */
+    fun fit(bmp: Bitmap): Bitmap {
+        val longSide = maxOf(bmp.width, bmp.height)
+        if (longSide <= MAX_PX) return bmp
+        val scale = MAX_PX.toFloat() / longSide
+        val w = (bmp.width * scale).toInt().coerceAtLeast(1)
+        val h = (bmp.height * scale).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(bmp, w, h, true)
+    }
+
     /** The picture at [uri], or null when it cannot be read. */
     suspend fun load(context: Context, uri: Uri): Bitmap? = withContext(Dispatchers.IO) {
         runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()?.use { read(context, it) }

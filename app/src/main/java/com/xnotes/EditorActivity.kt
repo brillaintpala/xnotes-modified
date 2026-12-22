@@ -764,33 +764,12 @@ private fun EditorScreen(
         }
     }
 
-    // A photo the camera app is taking, into a cache file handed to it, for the pane that asked.
-    var pendingPhoto by remember { mutableStateOf<Pair<Editor, java.io.File>?>(null) }
-    val takePhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
-        val (pane, file) = pendingPhoto ?: return@rememberLauncherForActivityResult
-        pendingPhoto = null
-        scope.launch {
-            val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                (if (taken) runCatching { file.readBytes() }.getOrNull() else null).also { file.delete() }
-            }
-            if (bytes == null || bytes.isEmpty()) return@launch
-            if (pane.canvasOpen) pane.infinite.insertImage(bytes) else pane.insertImageAt(bytes, null)
-        }
-    }
+    // The pane a photo is being taken for. The in-app camera shoots it (falling back to the
+    // device's camera app from inside the overlay), and it lands here as JPEG bytes.
+    var cameraFor by remember { mutableStateOf<Editor?>(null) }
 
     fun takePhoto(pane: Editor) {
-        val file = runCatching {
-            val dir = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
-            java.io.File(dir, "photo-${System.currentTimeMillis()}.jpg")
-        }.getOrNull() ?: return
-        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        pendingPhoto = pane to file
-        try {
-            takePhotoLauncher.launch(uri)
-        } catch (_: android.content.ActivityNotFoundException) {
-            pendingPhoto = null
-            pane.message = context.getString(R.string.err_no_camera)
-        }
+        cameraFor = pane
     }
 
     // An image picked for the infinite canvas: read the bytes and hand them straight over.
@@ -1411,6 +1390,27 @@ private fun EditorScreen(
                     }
                     devicePick?.let { pick ->
                         com.xnotes.ui.DeviceFilesSheet(pick, onDismiss = { devicePick = null })
+                    }
+                    cameraFor?.let { pane ->
+                        com.xnotes.ui.AiCameraOverlay(
+                            onCaptured = { bmp ->
+                                cameraFor = null
+                                scope.launch {
+                                    val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        runCatching {
+                                            java.io.ByteArrayOutputStream().use { o ->
+                                                bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, o)
+                                                o.toByteArray()
+                                            }
+                                        }.getOrNull()
+                                    }
+                                    if (bytes != null && bytes.isNotEmpty()) {
+                                        if (pane.canvasOpen) pane.infinite.insertImage(bytes) else pane.insertImageAt(bytes, null)
+                                    }
+                                }
+                            },
+                            onCancel = { cameraFor = null },
+                        )
                     }
                     aiCropFrame?.let { frame ->
                         com.xnotes.ui.AiCropOverlay(
