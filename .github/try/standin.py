@@ -271,10 +271,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 for word in 'The user asks about interference. I should give the fringe width and an example.'.split(' '):
                     delta(reasoning_content=word + ' ')
                     time.sleep(0.05)
-            text = ANSWER * (6 if 'long' in asked else 1)
-            for piece in re.findall(r'\S+\s*|\s+', text):
-                delta(content=piece)
-                time.sleep(0.03)
+            for part in range(2 if 'long' in asked else 1):
+                for piece in re.findall(r'\S+\s*|\s+', ANSWER):
+                    delta(content=piece)
+                    time.sleep(0.03)
+                if part == 0 and 'long' in asked:  # a pause, in which the screen can be read while it still answers
+                    for _ in range(90):
+                        time.sleep(1)
+                        self.wfile.write(b'3\r\n:\n\n\r\n')
+                        self.wfile.flush()
             event(dict(id='x', object='chat.completion.chunk', model=body['model'], choices=[], usage=dict(prompt_tokens=120, completion_tokens=240, total_tokens=360)))
             event('[DONE]')
             self.wfile.write(b'0\r\n\r\n')

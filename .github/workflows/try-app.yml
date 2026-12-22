@@ -17,8 +17,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [tube, ai]
-        api: [34]
+        include:
+          - {part: tube, api: 34}
+          - {part: ai, api: 34}
+          - {part: tube, api: 28}
+          - {part: ai, api: 28}
+          - {part: tube, api: 36}
+          - {part: ai, api: 36}
+          - {part: upgrade, api: 34}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       ANDROID_AVD_HOME: /home/runner/.android/avd
@@ -28,6 +34,25 @@ jobs:
 
       - name: Fetch the APK
         run: gh run download "$(cat .github/try/run)" -n com.zui.notes-apks -D apk && ls -l apk
+
+      - name: Compare the signatures of what was built before
+        if: matrix.part == 'upgrade'
+        run: |
+          mkdir -p old same out
+          SIGN="$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)/apksigner"
+          for r in 50648275449 50646206725 50283633527 50251153914 51004912502; do
+            gh run download $r -n com.zui.notes-apks -D "was/$r" || continue
+            echo "$r $("$SIGN" verify --print-certs "was/$r/Notepad-Lite-com.zui.notes.apk" | grep -m1 'SHA-256 digest')"
+          done | tee out/signatures.txt
+          echo "this one $("$SIGN" verify --print-certs apk/Notepad-Lite-com.zui.notes.apk | grep -m1 'SHA-256 digest')" | tee -a out/signatures.txt
+          for t in v0.9.17-notepad-lite v0.9.17-notepad-all-versions; do
+            gh release download $t -D "was/$t" -p '*.apk' && for a in was/$t/*.apk; do echo "$a $("$SIGN" verify --print-certs "$a" | grep -m1 'SHA-256 digest')"; done | tee -a out/signatures.txt
+          done
+          cp was/50648275449/Notepad-All-Versions-com.zui.notes.apk old/old.apk
+          keytool -genkeypair -keystore k.jks -storepass android -alias a -dname CN=try -keyalg RSA -keysize 2048 -validity 1000
+          "$SIGN" sign --ks k.jks --ks-pass pass:android --out same/old.apk old/old.apk
+          "$SIGN" sign --ks k.jks --ks-pass pass:android --out same/new.apk apk/Notepad-All-Versions-com.zui.notes.apk
+          ls -l old same
 
       - name: Make the stand-in's media
         run: |

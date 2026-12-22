@@ -68,6 +68,18 @@ def controls():
     return nodes
 
 
+def jump(part):
+    """Moves to a part of the way through, with a tap on the bar of the player in its pane."""
+    bar = match(controls(), r'^\d\d:\d\d$')
+    x1, x2 = min(n.box[0] for n in bar), max(n.box[2] for n in bar)
+    sh(f'input tap {int(x1 + 4 + (x2 - x1 - 8) * part)} {min(n.y for n in bar) - 22}')
+    time.sleep(0.6)
+
+
+def double_tap(x, y):
+    sh(f'input tap {x} {y} & sleep 0.13; input tap {x} {y}; wait')
+
+
 def pick(pill, choice, name=None):
     """Opens the menu of a pill and takes a choice from it."""
     hits = match(controls(), pill)
@@ -242,13 +254,17 @@ def press_dub():
 def gestures():
     resume()
     time.sleep(4)
-    a = media()[1]
-    sh('input tap 1100 420; input tap 1100 420')
-    keep(picture(), 'forward')
-    b = media()[1]
-    sh('input tap 400 420; input tap 400 420')
-    keep(picture(), 'backward')
-    say(f'  {a:.1f} -> {b:.1f} -> {media()[1]:.1f}')
+    for x, name in ((1100, 'forward'), (400, 'backward')):
+        for _ in range(5):
+            a, t = media()[1], time.time()
+            double_tap(x, 420)
+            png = picture()
+            moved = media()[1] - a - (time.time() - t)
+            if abs(moved) > 5:
+                keep(png, name)
+                break
+            time.sleep(0.5)
+        say(f'  double tap {name}: {moved:+.1f}s besides what played')
     held = threading.Thread(target=lambda: sh('input swipe 700 420 700 420 3500'))
     held.start()
     time.sleep(1.8)
@@ -290,12 +306,7 @@ def full_screen():
 def addresses_run_out():
     control('turn=2')
     n = len(asked('', 0))
-    controls()
-    bar = match(dump(), r'^\d\d:\d\d$')
-    y = min(n.y for n in bar) - 22
-    say(f'  moving to 80% of the bar at y={y}')
-    sh(f'input tap 1050 {y}')
-    time.sleep(0.5)
+    jump(0.8)
     resume()
     follow(12, 1)
     say('  refused: %d, fetched again: %d' % (len(asked('^.{9}403', n)), len(asked('v1/player', n))))
@@ -327,6 +338,8 @@ def in_background():
 
 @stage('tube')
 def small_window():
+    jump(0.05)
+    resume()
     back()
     time.sleep(1)
     shot('small-window')
@@ -346,15 +359,23 @@ def over_a_note():
     press('^New$')
     press('^New Note$')
     time.sleep(1.5)
-    shot('new-note')
+    shot('new-note', texts=False)
     press('^Create$')
     time.sleep(3)
     shot('note-with-video')
+    press('^Pen$')
     for i in range(5):
         sh(f'input stylus swipe {330 + i * 60} 250 {360 + i * 60} 330 120; input stylus swipe {360 + i * 60} 330 {390 + i * 60} 250 120')
     time.sleep(1)
     shot('written-beside-the-video', texts=False)
     follow(4)
+    press('^AI Chats$')
+    time.sleep(1.5)
+    shot('chats-and-video', texts=False)
+    follow(2)
+    back(2)
+    if not match(dump(), '^Full screen$'):
+        shot('no-video')
     press('^Full screen$')
     time.sleep(2)
     shot('note-video-full', texts=False)
@@ -365,24 +386,46 @@ def over_a_note():
 
 
 @stage('tube')
+def recording():
+    """An audio recording pauses the lecture, so that is not what is recorded."""
+    press('^Insert$')
+    time.sleep(0.8)
+    shot('insert-menu')
+    press('^Record audio$|^Audio$|^Recording$')
+    time.sleep(1.5)
+    shot('recording')
+    say(f'  the video while recording: {media()}')
+    hits = match(dump(), '^Discard$|^Stop')
+    if hits:
+        tap(hits[0])
+    time.sleep(1)
+    shot('recorded', texts=False)
+
+
+@stage('tube')
 def to_the_end():
     press('^Full screen$')
     time.sleep(1)
-    controls()
-    bar = match(dump(), r'^\d\d:\d\d$')
-    y = min(n.y for n in bar) - 22
-    sh(f'input tap 1262 {y}')
-    time.sleep(0.5)
+    jump(0.985)
     resume()
-    follow(16)
+    follow(10)
     shot('ended')
     back()
-    time.sleep(1)
-    shot('ended-left', texts=False)
+    time.sleep(1.5)
+    shot('ended-small', texts=False)
+    say(f'  small: {media()}')
+    press('^Full screen$')
+    time.sleep(1.5)
+    shot('ended-full-again', texts=False)
+    sh('input tap 640 400')
+    time.sleep(3)
+    say(f'  played again: {media()}')
+    back()
 
 
 @stage('tube')
 def swiped_away():
+    words = 'young double slit experiment lecture'
     hits = match(dump(), '^Close the video$')
     if hits:
         tap(hits[0])
@@ -393,11 +436,15 @@ def swiped_away():
             break
         back()
     if not match(dump(), '^Study Tube$'):
-        open_study_tube('young double slit experiment lecture')
+        open_study_tube(words)
     else:
-        look_for('young double slit experiment lecture')
+        look_for(words)
+    whose = rows()[1].text.split(' • ')[0]
     watch(1)
-    time.sleep(8)
+    time.sleep(2)
+    jump(0.5)
+    resume()
+    time.sleep(6)
     a = media()
     sh('input keyevent 187')
     time.sleep(2)
@@ -411,21 +458,46 @@ def swiped_away():
     time.sleep(2)
     if match(dump(), '^Use App Storage$'):
         say('  !! asked for storage again')
-    open_study_tube('young double slit experiment lecture')
-    watch(1)
-    say(f'  opened again at {media()}')
+    open_study_tube(words)
+    for _ in range(5):
+        same = [n for n in rows() if n.text.split(' • ')[0] == whose]
+        if same:
+            break
+        sh('input swipe 770 680 770 330 400')
+        time.sleep(1.5)
+    say(f'  {whose!r} again: {same[0].text if same else None}')
+    if same:
+        tap(same[0])
+        for _ in range(60):
+            m = media()
+            if m and m[0] == 'playing' and m[1] > 0:
+                break
+            time.sleep(0.3)
+        say(f'  opened again at {media()}')
 
 
 @stage('tube')
 def as_a_phone():
     sh('wm size 1080x2280; wm density 420')
-    time.sleep(3)
+    time.sleep(4)
     shot('phone-player', texts=False)
     follow(4)
     pause()
-    sh('input tap 540 1300')
-    time.sleep(1)
+    if not match(dump(), '^Full$'):
+        sh('input tap 540 900')
+        time.sleep(1)
     shot('phone-controls')
+    hits = match(dump(), r'^1(\.0)?x$')
+    if hits:
+        tap(hits[0])
+        shot('phone-speeds', texts=False)
+        back()
+    press('^Full$')
+    time.sleep(3)
+    shot('phone-full')
+    back()
+    time.sleep(2)
+    shot('phone-left-full', texts=False)
     back()
     time.sleep(1)
     shot('phone-lists')
@@ -434,6 +506,7 @@ def as_a_phone():
         tap(hits[0])
     for tab in ('GitHub', 'Downloads'):
         press(f'^{tab}')
+        time.sleep(0.6)
         shot('phone-' + tab.lower(), texts=False)
     sh('wm size reset; wm density reset')
     time.sleep(2)
@@ -524,20 +597,18 @@ def chat():
 @stage('ai')
 def stop_and_queue():
     ask('A long one please')
-    time.sleep(3)
+    time.sleep(6)
     fill(-1, 'And this next')
-    shot('while-it-answers', texts=False)
     press('^Queue$')
     time.sleep(1)
-    shot('queued', texts=False)
+    shot('queued')
     stats = sh(f'dumpsys gfxinfo {PKG}')
     say('  frames: ' + ' '.join(re.findall(r'(?:Total frames rendered|Janky frames|50th percentile|90th percentile|99th percentile): [^\n]+', stats)))
-    nodes = dump()
-    queue = match(nodes, '^Queue$')
+    queue = match(dump(), '^Queue$')
     say(f'  queue button {queue[0].box if queue else None}')
     if queue:
         sh(f'input tap {queue[0].box[0] - 34} {queue[0].y}')
-    time.sleep(1.5)
+    time.sleep(1)
     shot('stopped', texts=False)
     answered()
     time.sleep(1)
@@ -586,9 +657,37 @@ def web_search():
 
 @stage('ai')
 def draw_a_picture():
+    drawn = lambda: len(asked('v1/genai'))
     ask('A blue and yellow sky', '^Gen Image$')
     time.sleep(6)
     shot('drawn')
+    n = drawn()
+    press('^Regenerate$')
+    time.sleep(6)
+    shot('drawn-again', texts=False)
+    say(f'  asked for a picture {n} times, and {drawn()} times after Regenerate')
+    copies = match(dump(), '^Copy$')
+    if copies:
+        tap(copies[-1])
+        shot('picture-copied', texts=False)
+    ask('What colour is it?')
+    answered()
+    time.sleep(1)
+    for i in range(3):
+        sh('input swipe 900 300 900 560 300')
+        time.sleep(0.8)
+        shot(f'after-the-picture-{i}', texts=False)
+        nodes = dump()
+        what = match(nodes, '^Generate image: ')
+        edit = [e for e in match(nodes, '^Edit$') if what and 0 < e.y - what[0].y < 60]
+        if edit:
+            tap(edit[0])
+            shot('edit-the-prompt', texts=False)
+            press('^Resubmit$')
+            time.sleep(6)
+            shot('prompt-edited')
+            say(f'  asked for a picture {drawn()} times after the edit')
+            break
 
 
 @stage('ai')
@@ -691,10 +790,147 @@ def with_a_keyboard():
     if hits:
         tap((hits[0].x, hits[0].y - 90))
     time.sleep(3)
-    shot('note-of-the-pdf')
+    shot('note-of-the-pdf', texts=False)
     press('^AI Chats$')
     time.sleep(1)
+    press('^New chat$')
+    time.sleep(0.6)
     field(-1)
     time.sleep(2)
     shot('ai-with-keyboard', texts=False)
+    fill(-1, 'What is on this page?')
+    shot('typed-with-keyboard', texts=False)
+    back(2)
     sh('settings put secure show_ime_with_hard_keyboard 0')
+
+
+# ---- From the version before
+
+def install(apk, *how):
+    return adb('install', *how, apk, timeout=240).decode(errors='replace').strip().replace('\n', ' ')[-300:]
+
+
+def cpu():
+    """Seconds of processor time the app has used."""
+    f = sh(f'cat /proc/{alive()}/stat').rsplit(')', 1)[-1].split()
+    return (int(f[11]) + int(f[12])) / 100 if len(f) > 12 else 0
+
+
+def measured(what, name):
+    """Does what, then says what it cost."""
+    sh(f'dumpsys gfxinfo {PKG} reset')
+    before, t = cpu(), time.time()
+    what()
+    used, took = cpu() - before, time.time() - t
+    stats = sh(f'dumpsys gfxinfo {PKG}')
+    memory = re.search(r'TOTAL(?: PSS)?:?\s+(\d+)', sh(f'dumpsys meminfo {PKG}'))
+    say(f'  {name}: {used:.1f}s of processor in {took:.1f}s, memory {int(memory.group(1)) // 1024 if memory else "?"} MB, ' +
+        ', '.join(re.findall(r'(?:Total frames rendered|Janky frames|50th percentile|90th percentile): [^\n]+', stats)[:4]))
+
+
+def starts(name):
+    took = [int((re.search(r'TotalTime: (\d+)', sh(f'am start -S -W -n {PKG}/com.xnotes.MainActivity')) or [0, 0])[1]) for _ in range(6)]
+    say(f'  {name} starts in ' + ' '.join(map(str, took)) + ' ms')
+
+
+def a_long_answer(name):
+    """The same question to both versions, and the cost of its answer."""
+    press('^New chat$')
+    fill(-1, 'Explain fringe width in detail')
+    send = match(dump(), '^Send$')[0]
+
+    def go():
+        tap(send)
+        time.sleep(14)
+    measured(go, name)
+
+
+@stage('upgrade')
+def as_downloaded():
+    """Whether Android puts the new APK over the one people have, just as both are published."""
+    say('  old: ' + install('old/old.apk', '-g'))
+    say('  new over it: ' + install('apk/Notepad-All-Versions-com.zui.notes.apk', '-g', '-r'))
+    sh(f'pm uninstall {PKG}')
+
+
+@stage('upgrade')
+def the_old_app():
+    """The same two signed alike, to see the new one take over what the old one kept."""
+    say('  old: ' + install('same/old.apk', '-g'))
+    launch()
+    press('^Use App Storage$', 40)
+    time.sleep(1.5)
+    press('^New$')
+    press('^New Note$')
+    time.sleep(1.5)
+    press('^Create$')
+    time.sleep(3)
+    press('^Pen$')
+    for i in range(5):
+        sh(f'input stylus swipe {330 + i * 60} 250 {360 + i * 60} 330 120; input stylus swipe {360 + i * 60} 330 {390 + i * 60} 250 120')
+    time.sleep(1)
+    shot('old-note', texts=False)
+    press('^AI Chats$')
+    time.sleep(1)
+    press('^AI Settings$')
+    time.sleep(1)
+    fill(0, 'nvapi-standin')
+    time.sleep(3)
+    shot('old-settings')
+    for _ in range(4):
+        if match(dump(), '^Save$'):
+            break
+        sh('input swipe 900 650 900 250 300')
+        time.sleep(0.8)
+    press('^Save$')
+    time.sleep(1)
+    fill(-1, 'Explain fringe width')
+    press('^Send$')
+    answered()
+    time.sleep(1)
+    shot('old-answer')
+    a_long_answer('old answer')
+    shot('old-long-answer', texts=False)
+    back(2)
+    if not match(dump(), '^New$'):
+        back()
+    shot('old-home')
+    starts('old')
+
+
+@stage('upgrade')
+def the_new_app():
+    say('  new over it: ' + install('same/new.apk', '-g', '-r'))
+    say('  version: ' + ' '.join(re.findall(r'version(?:Name|Code)=\S+', sh(f'dumpsys package {PKG}'))[:2]))
+    launch()
+    time.sleep(2)
+    shot('new-home')
+    hits = match(dump(), 'untitled_1')
+    if hits:
+        tap((hits[0].x, hits[0].y - 90))
+    time.sleep(3)
+    shot('new-note', texts=False)
+    press('^AI Chats$')
+    time.sleep(3)
+    shot('new-chats')
+    hits = match(dump(), 'Explain fringe width')
+    if hits:
+        tap(hits[0])
+        time.sleep(2)
+        shot('old-chat-opened')
+    fill(-1, 'And the wavelength?')
+    press('^Send$')
+    answered()
+    time.sleep(1)
+    shot('asked-with-the-new-app')
+    say('  asked NVIDIA: ' + ' / '.join(l[9:140] for l in asked('api.nvidia')[-4:]))
+    a_long_answer('new answer')
+    shot('new-long-answer', texts=False)
+    back(2)
+    if not match(dump(), '^New$'):
+        back()
+    open_study_tube('wave optics class 12 physics')
+    watch()
+    follow(4)
+    shot('video-after-the-upgrade', texts=False)
+    starts('new')

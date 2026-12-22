@@ -199,7 +199,8 @@ sh('settings put secure show_ime_with_hard_keyboard 0')
 sh('settings put secure immersive_mode_confirmations confirmed')
 trust()
 sh('logcat -b all -c; logcat -G 8M')
-say('install: ' + adb('install', '-g', 'apk/Notepad-All-Versions-com.zui.notes.apk', timeout=240).decode(errors='replace').strip()[-200:])
+if PART != 'upgrade':
+    say('install: ' + adb('install', '-g', 'apk/Notepad-All-Versions-com.zui.notes.apk', timeout=240).decode(errors='replace').strip()[-200:])
 
 for f in STAGES:
     say(f'== {f.__name__}')
