@@ -1,0 +1,63 @@
+# Temporary: runs the APK of a finished build on an emulator and reports what it did.
+name: Try the app
+
+on:
+  push:
+    branches: ['arena/91f1480c-xnotes-modified']
+    paths: ['.github/try/**', '.github/workflows/try-app.yml']
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  try:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      ANDROID_AVD_HOME: /home/runner/.android/avd
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch the APK
+        run: gh run download "$(cat .github/try/run)" -n com.zui.notes-apks -D apk && ls -l apk
+
+      - name: Start an emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          BIN="$ANDROID_HOME/cmdline-tools/latest/bin"
+          IMAGE="system-images;android-34;google_apis;x86_64"
+          yes | "$BIN/sdkmanager" --licenses > /dev/null || true
+          "$BIN/sdkmanager" --install emulator platform-tools "$IMAGE" > /dev/null
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$BIN/avdmanager" create avd -n try -k "$IMAGE" --force
+          printf 'hw.lcd.width=1280\nhw.lcd.height=800\nhw.lcd.density=160\nhw.keyboard=yes\nhw.ramSize=4096\nhw.cpu.ncore=4\ndisk.dataPartition.size=4G\n' >> "$ANDROID_AVD_HOME/try.avd/config.ini"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd try -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -no-snapshot -no-metrics > emulator.log 2>&1 &
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          timeout 300 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
+
+      - name: Drive the app
+        run: timeout 1800 python3 .github/try/drive.py
+
+      - name: Report
+        if: always()
+        run: |
+          mkdir -p out
+          cp emulator.log out/ 2>/dev/null || true
+          adb logcat -d -t 6000 > out/logcat.txt 2>/dev/null || true
+          adb logcat -b crash -d > out/crash.txt 2>/dev/null || true
+          (cd out && zip -qr ../out.zip .)
+          python3 -c "import base64,json;json.dump({'encoding':'base64','content':base64.b64encode(open('out.zip','rb').read()).decode()},open('blob.json','w'))"
+          echo "::notice title=blob::$(gh api --method POST "repos/$GITHUB_REPOSITORY/git/blobs" --input blob.json --jq .sha)"
+          echo "::notice title=log::$(tail -c 3600 out/log.txt | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"
+
+      - name: Keep what was seen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: what-was-seen
+          path: out
