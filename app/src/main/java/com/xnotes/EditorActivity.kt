@@ -513,6 +513,21 @@ private fun EditorScreen(
     val exportPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { exportPicked(it) }
     val exportZipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { exportPicked(it) }
 
+    // The built-in file explorer stands in for the system pickers: where an export lands (Save) and
+    // which device files come in as notes (Import). A destination is a plain file the sheet creates.
+    var devicePick by remember { mutableStateOf<com.xnotes.ui.DevicePick?>(null) }
+    val saveTempTo: (String) -> Unit = { dest ->
+        val temp = pendingExportTemp; pendingExportTemp = null
+        if (temp != null) {
+            val ok = runCatching {
+                resolver.openOutputStream(android.net.Uri.parse(dest))
+                    ?.use { o -> temp.inputStream().use { it.copyTo(o) } } != null
+            }.getOrDefault(false)
+            editor.message = if (ok) context.getString(R.string.exported_pdf) else context.getString(R.string.err_export_pdf)
+            temp.delete() // discard the temp whether saved or not
+        }
+    }
+
     // Save a copy of an explorer file (a note or a canvas) elsewhere.
     val saveCopyLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
@@ -1031,15 +1046,29 @@ private fun EditorScreen(
         if (pages.isEmpty()) return
         runPdfExport(from.title, shareDir = false,
             render = { o, prog, cancel -> from.exportPagesToPdf(pages, o, prog, cancel) },
-            onReady = { temp -> pendingExportTemp = temp; savePdfLauncher.launch("${from.title}.pdf") })
+            onReady = { temp -> pendingExportTemp = temp; devicePick = com.xnotes.ui.DevicePick.Save("${from.title}.pdf", saveTempTo) })
     }
 
     // One page -> a single PNG (CreateDocument); several -> a folder the user picks (one PNG per page).
     fun savePagesAsImages(from: Editor, pages: List<Int>) {
         if (pages.isEmpty()) return
         pendingExportPages = PendingPages(from, pages)
-        if (pages.size == 1) savePageImageLauncher.launch("%s-p%02d.png".format(from.title, pages[0] + 1))
-        else savePagesImagesTreeLauncher.launch(null)
+        if (pages.size == 1) {
+            val name = "%s-p%02d.png".format(from.title, pages[0] + 1)
+            devicePick = com.xnotes.ui.DevicePick.Save(name) { dest ->
+                val pending = pendingExportPages; pendingExportPages = null
+                val index = pending?.pages?.firstOrNull()
+                if (pending != null && index != null) {
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        val ok = runCatching {
+                            val png = pending.editor.pageImagePng(index) ?: return@runCatching false
+                            resolver.openOutputStream(android.net.Uri.parse(dest))?.use { it.write(png) } != null
+                        }.getOrDefault(false)
+                        if (!ok) editor.message = context.getString(R.string.err_save_image)
+                    }
+                }
+            }
+        } else savePagesImagesTreeLauncher.launch(null)
     }
 
     // Every shortcut acts on the focused pane, so the same KeyActions serve both of them.
@@ -1053,7 +1082,7 @@ private fun EditorScreen(
                 val from = editor.active
                 runPdfExport(from.title, shareDir = false,
                     render = { o, prog, cancel -> from.exportPdf(o, prog, cancel) },
-                    onReady = { temp -> pendingExportTemp = temp; savePdfLauncher.launch("${from.title}.pdf") })
+                    onReady = { temp -> pendingExportTemp = temp; devicePick = com.xnotes.ui.DevicePick.Save("${from.title}.pdf", saveTempTo) })
             },
             preferences = { backstageView = com.xnotes.ui.BackstageView.PREFERENCES; goHome() },
             fullscreen = onToggleFullscreen,
@@ -1120,7 +1149,18 @@ private fun EditorScreen(
                 onImportCodeTheme = importCodeTheme,
                 onImportFont = importFont,
                 onBackup = backup,
-                onImportPdf = { importPdfLauncher.launch(arrayOf("application/pdf")) },
+                onImportPdf = {
+                    devicePick = com.xnotes.ui.DevicePick.Import { files ->
+                        when {
+                            files.size == 1 -> editor.requestImport(files[0].nameWithoutExtension, android.net.Uri.fromFile(files[0]).toString())
+                            else -> editor.requestImports(files.map { com.xnotes.ui.PendingImport(it.nameWithoutExtension, android.net.Uri.fromFile(it).toString()) })
+                        }
+                        if (files.isNotEmpty()) {
+                            backstageView = com.xnotes.ui.BackstageView.HOME
+                            editor.tabs.showHome() // land on backstage to name the single pick, or to run the batch
+                        }
+                    }
+                },
                 onOpenFile = { uri -> openTreeFile(uri) },
                 onPickRoot = { pickRootLauncher.launch(null) },
                 // A PDF is shared as the file it is; only a note or a canvas has a second form to offer.
@@ -1132,11 +1172,20 @@ private fun EditorScreen(
                         showShareChooser = true
                     }
                 },
-                onSaveCopyFile = { uri -> pendingSaveCopyUri = uri; saveCopyLauncher.launch("${stemOf(uri)}${kindOf(uri).suffix}") },
+                onSaveCopyFile = { uri ->
+                    pendingSaveCopyUri = uri
+                    devicePick = com.xnotes.ui.DevicePick.Save("${stemOf(uri)}${kindOf(uri).suffix}") { dest ->
+                        val src = pendingSaveCopyUri; pendingSaveCopyUri = null
+                        if (src != null) {
+                            runCatching { resolver.openOutputStream(android.net.Uri.parse(dest))?.use { o -> editor.copyFileTo(src, o) } }
+                                .onFailure { editor.message = context.getString(R.string.err_save_copy) }
+                        }
+                    }
+                },
                 onExportFilePdf = { uri ->
                     runPdfExport(stemOf(uri), shareDir = false, counting = countingOf(uri),
                         render = { o, prog, cancel -> editor.exportFileToPdf(uri, o, prog, cancel) },
-                        onReady = { temp -> pendingExportTemp = temp; savePdfLauncher.launch("${stemOf(uri)}.pdf") })
+                        onReady = { temp -> pendingExportTemp = temp; devicePick = com.xnotes.ui.DevicePick.Save("${stemOf(uri)}.pdf", saveTempTo) })
                 },
                 onOpenSplit = { first, second -> guardedAll { openSplit(first, second) } },
                 onShareFiles = { uris -> shareFiles(uris) },
@@ -1151,8 +1200,11 @@ private fun EditorScreen(
                 onExportPdfs = { picked, name, onStarted ->
                     pendingPdfs = PendingPdfs(picked, onStarted)
                     val lone = com.xnotes.ui.lonePdf(picked)
-                    if (lone != null) exportPdfLauncher.launch("${com.xnotes.core.util.DocumentKind.stripSuffix(lone.name)}.pdf")
-                    else exportZipLauncher.launch("$name.zip")
+                    devicePick = if (lone != null) {
+                        com.xnotes.ui.DevicePick.Save("${com.xnotes.core.util.DocumentKind.stripSuffix(lone.name)}.pdf") { exportPicked(android.net.Uri.parse(it)) }
+                    } else {
+                        com.xnotes.ui.DevicePick.Save("$name.zip") { exportPicked(android.net.Uri.parse(it)) }
+                    }
                 },
                 onImportTemplate = { importTemplateLauncher.launch(arrayOf("*/*")) },
                 onTemplateFromImage = { kind ->
@@ -1356,6 +1408,9 @@ private fun EditorScreen(
                             },
                             onDismiss = { splitPickerPane = null },
                         )
+                    }
+                    devicePick?.let { pick ->
+                        com.xnotes.ui.DeviceFilesSheet(pick, onDismiss = { devicePick = null })
                     }
                     aiCropFrame?.let { frame ->
                         com.xnotes.ui.AiCropOverlay(
