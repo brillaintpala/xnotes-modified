@@ -7,9 +7,11 @@ import android.webkit.URLUtil
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,11 +70,37 @@ import com.xnotes.platform.RepoPdfListing
 import com.xnotes.ui.icons.XnotesIcons
 import com.xnotes.ui.theme.LocalPalette
 import com.xnotes.ui.theme.toComposeColor
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal enum class RepoImportTab { GITHUB, WEB, STUDY_TUBE, DOWNLOADS }
 
 private const val ANNAS_ARCHIVE_URL = "https://annas-archive.is/"
+
+/** What the tabs were showing, kept while the app runs: looking at another tab, or a note, loses no place. */
+private object ImporterState {
+    var tab by mutableStateOf(RepoImportTab.GITHUB)
+    var webPage = ANNAS_ARCHIVE_URL
+    val github = GitHubState()
+}
+
+/** Has the secret menu open on its downloads, for the pill that counts them. */
+internal fun showDownloadsNext() {
+    ImporterState.tab = RepoImportTab.DOWNLOADS
+}
+
+private class GitHubState {
+    var repoInput by mutableStateOf("")
+    var panToken by mutableStateOf("")
+    var listing by mutableStateOf<RepoPdfListing?>(null)
+    var currentFolder by mutableStateOf("")
+    var searchQuery by mutableStateOf("")
+    var selectedPaths by mutableStateOf<Set<String>>(emptySet())
+    var statusText by mutableStateOf<String?>(null)
+}
+
 private val ALLOWED_BROWSE_HOSTS = listOf("annas-archive.is")
 
 private fun isAllowedBrowseHost(host: String?): Boolean {
@@ -98,10 +126,9 @@ private fun looksLikeDownloadUrl(url: String): Boolean {
 internal fun RepoImportPane(
     editor: Editor,
     onBack: () -> Unit,
-    initialTab: RepoImportTab = RepoImportTab.GITHUB,
 ) {
     val palette = LocalPalette.current
-    var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
+    var activeTab by ImporterState::tab
     val downloads by BackgroundDownloadManager.items.collectAsState()
 
     val textColor = palette.text.toComposeColor()
@@ -127,9 +154,9 @@ internal fun RepoImportPane(
             )
         }
 
-        // Tab switcher: GitHub | Pull from Web | Downloads
+        // Tab switcher: GitHub | Pull from Web | Study Tube | Downloads. A phone is narrower than all four.
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val doneCount = downloads.count { it.status == DownloadStatus.DONE }
@@ -212,17 +239,18 @@ private fun GitHubTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var repoInput by remember { mutableStateOf("") }
-    var panToken by remember { mutableStateOf("") }
+    val state = ImporterState.github
+    var repoInput by state::repoInput
+    var panToken by state::panToken
     var showToken by remember { mutableStateOf(false) }
 
     var scanning by remember { mutableStateOf(false) }
     var queuing by remember { mutableStateOf(false) }
-    var listing by remember { mutableStateOf<RepoPdfListing?>(null) }
-    var currentFolder by remember { mutableStateOf("") }
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var statusText by remember { mutableStateOf<String?>(null) }
+    var listing by state::listing
+    var currentFolder by state::currentFolder
+    var searchQuery by state::searchQuery
+    var selectedPaths by state::selectedPaths
+    var statusText by state::statusText
     var errorText by remember { mutableStateOf<String?>(null) }
 
     val textColor = palette.text.toComposeColor()
@@ -252,7 +280,11 @@ private fun GitHubTab(
             try {
                 val res = GitHubPdfImporter.listPdfs(targetRepo, panToken)
                 listing = res
-                statusText = "Found ${res.paths.size} PDF(s) in ${res.owner}/${res.repo} (${res.branch})."
+                statusText = "Found ${res.paths.size} PDF(s) in ${res.owner}/${res.repo} (${res.branch})." +
+                    if (res.truncated) " GitHub lists only part of a repository this large." else ""
+            } catch (e: CancellationException) {
+                statusText = null // the tab was left
+                throw e
             } catch (e: Exception) {
                 errorText = e.message ?: "Failed to scan repository."
                 statusText = null
@@ -291,6 +323,7 @@ private fun GitHubTab(
 
     val subFolders = folderEntries.first
     val directFiles = folderEntries.second
+    BackHandler(enabled = searchQuery.isBlank() && currentFolder.isNotEmpty()) { currentFolder = currentFolder.substringBeforeLast('/', "") }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -449,11 +482,12 @@ private fun GitHubTab(
                                 queuing = true
                                 statusText = "Starting background download for ${chosen.size} PDF(s)…"
                                 scope.launch {
-                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    withContext(Dispatchers.IO) {
                                         GitHubPdfImporter.enqueueSelected(context, res, chosen, panToken)
                                     }
                                     queuing = false
                                     selectedPaths = emptySet()
+                                    statusText = "Downloading ${chosen.size} PDF(s) from ${res.owner}/${res.repo}."
                                     onDownloadsStarted()
                                 }
                             },
@@ -547,8 +581,9 @@ private fun PullFromWebTab(
     val palette = LocalPalette.current
     val context = LocalContext.current
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var currentUrl by remember { mutableStateOf(ANNAS_ARCHIVE_URL) }
+    var canGoBack by remember { mutableStateOf(false) }
     var bannerMsg by remember { mutableStateOf<String?>(null) }
+    BackHandler(enabled = canGoBack) { webViewRef?.goBack() }
 
     val textColor = palette.text.toComposeColor()
     val dimColor = palette.textDim.toComposeColor()
@@ -564,7 +599,6 @@ private fun PullFromWebTab(
         ) {
             TabChip("Anna's Archive", true, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
                 bannerMsg = null
-                currentUrl = ANNAS_ARCHIVE_URL
                 webViewRef?.loadUrl(ANNAS_ARCHIVE_URL)
             }
             Spacer(Modifier.weight(1f))
@@ -601,7 +635,6 @@ private fun PullFromWebTab(
                             val uri = request?.url ?: return false
                             val urlStr = uri.toString()
                             if (isAllowedBrowseHost(uri.host)) {
-                                currentUrl = urlStr
                                 bannerMsg = null
                                 return false
                             }
@@ -622,6 +655,11 @@ private fun PullFromWebTab(
                             bannerMsg = "Blocked: only annas-archive.is is allowed."
                             return true
                         }
+
+                        override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                            canGoBack = view?.canGoBack() == true
+                            if (url != null && isAllowedBrowseHost(Uri.parse(url).host)) ImporterState.webPage = url
+                        }
                     }
 
                     setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
@@ -639,9 +677,14 @@ private fun PullFromWebTab(
                         onDownloadStarted()
                     }
 
-                    loadUrl(ANNAS_ARCHIVE_URL)
+                    loadUrl(ImporterState.webPage)
                     webViewRef = this
                 }
+            },
+            // A web view goes on running, scripts and all, until it is destroyed.
+            onRelease = {
+                it.stopLoading()
+                it.destroy()
             },
         )
     }
@@ -662,11 +705,17 @@ private fun DownloadsTab(
 
     var renamingItem by remember { mutableStateOf<DownloadItem?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var renameTaken by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
 
     val doneItems = downloads.filter { it.status == DownloadStatus.DONE && it.file?.exists() == true }
+    // What is a note already is left out, until that is all there is.
+    val fresh = doneItems.filter { it.pdf && !it.imported }
+    val batch = fresh.ifEmpty { doneItems.filter { it.pdf } }
+    val ended = downloads.filter { it.status == DownloadStatus.DONE || it.status == DownloadStatus.FAILED }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        if (doneItems.isNotEmpty()) {
+        if (ended.isNotEmpty()) {
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -674,9 +723,9 @@ private fun DownloadsTab(
                 Button(
                     onClick = {
                         if (editor.browseRoot == null) editor.useInternalStorage()
-                        val imports = doneItems.mapNotNull { item ->
+                        val imports = batch.mapNotNull { item ->
                             val f = item.file ?: return@mapNotNull null
-                            BackgroundDownloadManager.markImported(item.id)
+                            BackgroundDownloadManager.markImported(context, item.id)
                             PendingImport(f.nameWithoutExtension, Uri.fromFile(f).toString())
                         }
                         if (imports.isNotEmpty()) {
@@ -684,14 +733,15 @@ private fun DownloadsTab(
                             onImported()
                         }
                     },
+                    enabled = batch.isNotEmpty(),
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccentColor),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("Import All Done (${doneItems.size})", fontWeight = FontWeight.SemiBold)
+                    Text(if (fresh.isEmpty() && batch.isNotEmpty()) "Import All Again (${batch.size})" else "Import All Done (${batch.size})", fontWeight = FontWeight.SemiBold)
                 }
                 OutlinedButton(
-                    onClick = { BackgroundDownloadManager.clearCompleted(context) },
+                    onClick = { if (doneItems.any { !it.imported }) confirmClear = true else BackgroundDownloadManager.clearCompleted(context) },
                     shape = RoundedCornerShape(10.dp),
                 ) {
                     Text("Clear", color = textColor)
@@ -767,6 +817,7 @@ private fun DownloadsTab(
                                     onClick = {
                                         renamingItem = item
                                         renameText = item.fileName
+                                        renameTaken = false
                                     },
                                     shape = RoundedCornerShape(8.dp),
                                 ) {
@@ -779,7 +830,7 @@ private fun DownloadsTab(
                                         val f = item.file
                                         if (f != null && f.exists()) {
                                             if (editor.browseRoot == null) editor.useInternalStorage()
-                                            BackgroundDownloadManager.markImported(item.id)
+                                            BackgroundDownloadManager.markImported(context, item.id)
                                             editor.requestImports(
                                                 listOf(PendingImport(f.nameWithoutExtension, Uri.fromFile(f).toString()))
                                             )
@@ -801,6 +852,17 @@ private fun DownloadsTab(
         }
     }
 
+    if (confirmClear) {
+        ClearDownloadsDialog(
+            waiting = doneItems.count { !it.imported },
+            onClear = {
+                confirmClear = false
+                BackgroundDownloadManager.clearCompleted(context)
+            },
+            onDismiss = { confirmClear = false },
+        )
+    }
+
     renamingItem?.let { item ->
         AlertDialog(
             onDismissRequest = { renamingItem = null },
@@ -808,17 +870,19 @@ private fun DownloadsTab(
             text = {
                 OutlinedTextField(
                     value = renameText,
-                    onValueChange = { renameText = it },
+                    onValueChange = {
+                        renameText = it
+                        renameTaken = false
+                    },
                     singleLine = true,
                     label = { Text("File name") },
+                    isError = renameTaken,
+                    supportingText = if (renameTaken) ({ Text("Another download has this name") }) else null,
                 )
             },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        BackgroundDownloadManager.renameFile(item.id, renameText)
-                        renamingItem = null
-                    },
+                    onClick = { if (BackgroundDownloadManager.renameFile(context, item.id, renameText)) renamingItem = null else renameTaken = true },
                 ) {
                     Text("Save")
                 }
@@ -830,6 +894,17 @@ private fun DownloadsTab(
             },
         )
     }
+}
+
+@Composable
+private fun ClearDownloadsDialog(waiting: Int, onClear: () -> Unit, onDismiss: () -> Unit) {
+    SheetDialog(
+        title = "Delete these downloads?",
+        onDismiss = onDismiss,
+        width = 340.dp,
+        text = (if (waiting == 1) "1 file is not a note yet." else "$waiting files are not notes yet.") + " Clearing the list deletes what was downloaded; notes already made keep their pages.",
+        foot = { ConfirmButtons("Delete", onCancel = onDismiss, kind = ButtonKind.DESTROY, onConfirm = onClear) },
+    )
 }
 
 private fun formatBytes(bytes: Long): String = when {

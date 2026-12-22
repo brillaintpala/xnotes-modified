@@ -20,8 +20,7 @@ class DownloadService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                finish()
                 return START_NOT_STICKY
             }
             else -> {
@@ -29,7 +28,7 @@ class DownloadService : Service() {
                 val progress = intent?.getIntExtra(EXTRA_PROGRESS, -1) ?: -1
                 val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Downloading files…"
                 ensureChannel()
-                val notification = buildNotification(title, active, progress)
+                val notification = buildNotification(this, title, active, progress)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     startForeground(
                         NOTIFICATION_ID,
@@ -39,9 +38,24 @@ class DownloadService : Service() {
                 } else {
                     startForeground(NOTIFICATION_ID, notification)
                 }
+                inFront = true
             }
         }
         return START_NOT_STICKY
+    }
+
+    /** Android's daily allowance for this kind of service has run out. The downloads go on for as long as the app is let run. */
+    override fun onTimeout(startId: Int, fgsType: Int) = finish()
+
+    override fun onDestroy() {
+        inFront = false
+        super.onDestroy()
+    }
+
+    private fun finish() {
+        inFront = false
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun ensureChannel() {
@@ -56,21 +70,6 @@ class DownloadService : Service() {
         }
     }
 
-    private fun buildNotification(title: String, active: Int, progress: Int): Notification {
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notification_pdf)
-            .setContentTitle(title)
-            .setContentText(if (active == 1) "1 download in progress" else "$active downloads in progress")
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-        if (progress in 0..100) {
-            builder.setProgress(100, progress, false)
-        } else {
-            builder.setProgress(0, 0, true)
-        }
-        return builder.build()
-    }
-
     companion object {
         private const val CHANNEL_ID = "notepad_bg_downloads"
         private const val NOTIFICATION_ID = 4102
@@ -80,8 +79,36 @@ class DownloadService : Service() {
         private const val EXTRA_PROGRESS = "progress"
         private const val EXTRA_TITLE = "title"
 
+        /** Whether the service has its notification up, and whether it was asked to. */
+        @Volatile
+        private var inFront = false
+
+        @Volatile
+        private var wanted = false
+
+        private fun buildNotification(context: Context, title: String, active: Int, progress: Int): Notification {
+            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification_pdf)
+                .setContentTitle(title)
+                .setContentText(if (active == 1) "1 download in progress" else "$active downloads in progress")
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+            if (progress in 0..100) {
+                builder.setProgress(100, progress, false)
+            } else {
+                builder.setProgress(0, 0, true)
+            }
+            return builder.build()
+        }
+
         fun update(context: Context, active: Int, progress: Int, title: String) {
             val app = context.applicationContext
+            wanted = true
+            // Once it runs, only the notification changes: starting it again for that costs more, and is refused off screen.
+            if (inFront) {
+                runCatching { app.getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification(app, title, active, progress)) }
+                return
+            }
             val intent = Intent(app, DownloadService::class.java).apply {
                 action = ACTION_UPDATE
                 putExtra(EXTRA_ACTIVE, active)
@@ -98,6 +125,8 @@ class DownloadService : Service() {
         }
 
         fun stop(context: Context) {
+            if (!wanted) return
+            wanted = false
             val app = context.applicationContext
             val intent = Intent(app, DownloadService::class.java).apply {
                 action = ACTION_STOP

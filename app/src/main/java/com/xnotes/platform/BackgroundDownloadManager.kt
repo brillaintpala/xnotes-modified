@@ -1,12 +1,16 @@
 package com.xnotes.platform
 
 import android.content.Context
+import android.webkit.MimeTypeMap
 import android.webkit.URLUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +24,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class DownloadStatus { QUEUED, DOWNLOADING, DONE, FAILED }
 
@@ -33,6 +38,8 @@ data class DownloadItem(
     val file: File? = null,
     val error: String? = null,
     val imported: Boolean = false,
+    /** Whether the file turned out to be a PDF, whatever it is called; anything else cannot become a note. */
+    val pdf: Boolean = false,
 ) {
     val progress: Float?
         get() = if (totalBytes > 0L) (bytesDownloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
@@ -40,22 +47,62 @@ data class DownloadItem(
 
 /**
  * Parallel background download manager backed by [DownloadService] so downloads keep running
- * even when the user leaves the app.
+ * even when the user leaves the app. What was downloaded stays listed until it is cleared, also
+ * after the app has been closed.
  */
 object BackgroundDownloadManager {
     private const val MAX_PARALLEL = 4
+    private const val MAX_REDIRECTS = 8
     private const val CONNECT_TIMEOUT_MS = 20_000
     private const val READ_TIMEOUT_MS = 120_000
+
+    /** How often a running download shows its progress in the list, and all of them in the notification. */
+    private const val PROGRESS_MS = 250L
+    private const val NOTICE_MS = 1000L
+
+    /** A file still being written, named by its download so that two of one name do not share it. */
+    private const val PART = ".part"
+    private const val KEY_IMPORTED = "imported"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val semaphore = Semaphore(MAX_PARALLEL)
     private val jobs = ConcurrentHashMap<String, Job>()
+    private val restored = AtomicBoolean()
+
+    @Volatile
+    private var noticedAt = 0L
 
     private val _items = MutableStateFlow<List<DownloadItem>>(emptyList())
     val items: StateFlow<List<DownloadItem>> = _items.asStateFlow()
 
     fun downloadsDir(context: Context): File =
         File(context.applicationContext.filesDir, "notepad_downloads").apply { mkdirs() }
+
+    /** Lists what earlier runs of the app downloaded, and drops what they left unfinished. */
+    fun init(context: Context) {
+        if (!restored.compareAndSet(false, true)) return
+        val app = context.applicationContext
+        val now = System.currentTimeMillis()
+        scope.launch {
+            val imported = prefs(app).getStringSet(KEY_IMPORTED, null).orEmpty()
+            val (unfinished, finished) = downloadsDir(app).listFiles().orEmpty().filter { it.isFile }.partition { it.name.endsWith(PART) }
+            unfinished.filter { it.lastModified() < now }.forEach { it.delete() }
+            val found = finished.sortedByDescending { it.lastModified() }.map { file ->
+                DownloadItem(
+                    id = UUID.randomUUID().toString(),
+                    fileName = file.name,
+                    url = "",
+                    status = DownloadStatus.DONE,
+                    bytesDownloaded = file.length(),
+                    totalBytes = file.length(),
+                    file = file,
+                    imported = file.name in imported,
+                    pdf = isPdf(file),
+                )
+            }
+            _items.update { list -> list + found.filter { old -> list.none { it.file == old.file } } }
+        }
+    }
 
     fun enqueueUrl(
         context: Context,
@@ -81,7 +128,8 @@ object BackgroundDownloadManager {
         _items.update { listOf(item) + it }
         syncService(app)
 
-        val job = scope.launch {
+        // Started once it can be found by its id, so it can be cancelled from its first moment.
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 semaphore.withPermit {
                     performDownload(app, id, url, initialName, headers, cookies, userAgent)
@@ -98,10 +146,11 @@ object BackgroundDownloadManager {
             }
         }
         jobs[id] = job
+        job.start()
         return id
     }
 
-    private fun performDownload(
+    private suspend fun performDownload(
         app: Context,
         id: String,
         url: String,
@@ -113,79 +162,40 @@ object BackgroundDownloadManager {
         updateItem(id) { it.copy(status = DownloadStatus.DOWNLOADING, error = null) }
         syncService(app)
 
-        var currentUrl = url
-        var redirects = 0
-        var conn: HttpURLConnection
-        while (true) {
-            conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                instanceFollowRedirects = false
-                setRequestProperty("User-Agent", userAgent ?: "Mozilla/5.0 (Android) Notepad")
-                if (!cookies.isNullOrBlank()) setRequestProperty("Cookie", cookies)
-                headers.forEach { (k, v) -> setRequestProperty(k, v) }
-            }
-            val code = conn.responseCode
-            if (code in 300..399) {
-                val loc = conn.getHeaderField("Location")
-                conn.disconnect()
-                if (loc.isNullOrBlank() || redirects >= 8) {
-                    throw IOException("Too many redirects (HTTP $code)")
-                }
-                currentUrl = URL(URL(currentUrl), loc).toString()
-                redirects++
-                continue
-            }
-            if (code !in 200..299) {
-                conn.disconnect()
-                throw IOException("HTTP $code")
-            }
-            break
-        }
-
+        val temp = File(downloadsDir(app), "$id$PART")
         try {
-            val disposition = conn.getHeaderField("Content-Disposition")
-            val contentType = conn.contentType
-            val resolvedName = sanitizeFileName(
-                if (!disposition.isNullOrBlank()) {
-                    URLUtil.guessFileName(currentUrl, disposition, contentType)
-                } else {
-                    initialName
-                }
-            )
-            val total = conn.contentLengthLong
-            val dir = downloadsDir(app)
-            val target = uniqueFile(dir, resolvedName)
-            val temp = File(dir, "${target.name}.part")
-
-            updateItem(id) { it.copy(fileName = target.name, totalBytes = total) }
-
-            var downloaded = 0L
-            var lastNotify = 0L
-            conn.inputStream.use { input ->
-                temp.outputStream().use { output ->
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        val read = input.read(buf)
-                        if (read < 0) break
-                        output.write(buf, 0, read)
-                        downloaded += read
-                        val now = System.currentTimeMillis()
-                        if (now - lastNotify >= 250L) {
-                            lastNotify = now
-                            updateItem(id) { it.copy(bytesDownloaded = downloaded, totalBytes = total) }
-                            syncService(app)
-                        }
+            val origin = URL(url)
+            var at = origin
+            var name = initialName
+            var redirects = 0
+            while (true) {
+                val conn = (at.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    instanceFollowRedirects = false
+                    setRequestProperty("User-Agent", userAgent ?: "Mozilla/5.0 (Android) Notepad")
+                    // A token or a session is for the site it was given to, not for one that site sends us on to.
+                    if (at.protocol == origin.protocol && at.host.equals(origin.host, ignoreCase = true)) {
+                        if (!cookies.isNullOrBlank()) setRequestProperty("Cookie", cookies)
+                        headers.forEach { (k, v) -> setRequestProperty(k, v) }
                     }
                 }
+                val next = conn.droppedOnCancel {
+                    val code = it.responseCode
+                    if (code in 300..399) return@droppedOnCancel it.getHeaderField("Location").orEmpty()
+                    if (code !in 200..299) throw IOException("HTTP $code")
+                    if (it.contentType.orEmpty().startsWith("text/html")) throw IOException("The site sent a web page, not a file")
+                    name = nameFrom(it) ?: initialName
+                    receive(app, id, it, name, temp)
+                    null
+                } ?: break
+                if (next.isEmpty() || ++redirects > MAX_REDIRECTS) throw IOException("Too many redirects")
+                at = URL(at, next)
             }
-
-            if (!temp.renameTo(target)) {
-                temp.copyTo(target, overwrite = true)
-                temp.delete()
-            }
-
+            currentCoroutineContext().ensureActive()
+            val target = place(temp, name)
+            val pdf = isPdf(target)
             updateItem(id) {
                 it.copy(
                     fileName = target.name,
@@ -193,14 +203,68 @@ object BackgroundDownloadManager {
                     bytesDownloaded = target.length(),
                     totalBytes = target.length(),
                     file = target,
+                    pdf = pdf,
                 )
             }
+            if (_items.value.none { it.id == id }) target.delete() // removed in its last moment
         } finally {
-            conn.disconnect()
+            temp.delete()
         }
     }
 
-    fun renameFile(id: String, newNameRaw: String): Boolean {
+    private suspend fun receive(app: Context, id: String, conn: HttpURLConnection, name: String, temp: File) {
+        val total = conn.contentLengthLong
+        updateItem(id) { it.copy(fileName = name, totalBytes = total) }
+        var downloaded = 0L
+        var shownAt = 0L
+        conn.inputStream.use { input ->
+            temp.outputStream().use { output ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read < 0) break
+                    currentCoroutineContext().ensureActive()
+                    output.write(buf, 0, read)
+                    downloaded += read
+                    val now = System.currentTimeMillis()
+                    if (now - shownAt >= PROGRESS_MS) {
+                        shownAt = now
+                        updateItem(id) { it.copy(bytesDownloaded = downloaded, totalBytes = total) }
+                        if (now - noticedAt >= NOTICE_MS) syncService(app)
+                    }
+                }
+            }
+        }
+    }
+
+    /** The name the server gives the file, with an ending that fits what it is. */
+    private fun nameFrom(conn: HttpURLConnection): String? {
+        val given = DownloadNames.fromDisposition(conn.getHeaderField("Content-Disposition"))?.let(::sanitizeFileName) ?: return null
+        if ('.' in given) return given
+        val ending = MimeTypeMap.getSingleton().getExtensionFromMimeType(conn.contentType?.substringBefore(';')?.trim())
+        return if (ending == null) given else "$given.$ending"
+    }
+
+    /** Gives the finished [temp] its [name], or one like it when that is taken. One at a time, so no two take the same. */
+    @Synchronized
+    private fun place(temp: File, name: String): File {
+        val target = uniqueFile(requireNotNull(temp.parentFile), name)
+        if (!temp.renameTo(target)) {
+            temp.copyTo(target)
+            temp.delete()
+        }
+        return target
+    }
+
+    private fun isPdf(file: File): Boolean = runCatching {
+        file.inputStream().use { input ->
+            val head = ByteArray(1024) // the mark may follow a few stray bytes
+            val n = input.read(head).coerceAtLeast(0)
+            "%PDF-" in String(head, 0, n, Charsets.ISO_8859_1)
+        }
+    }.getOrDefault(false)
+
+    fun renameFile(context: Context, id: String, newNameRaw: String): Boolean {
         val current = _items.value.firstOrNull { it.id == id } ?: return false
         val file = current.file ?: return false
         if (!file.exists()) return false
@@ -217,32 +281,48 @@ object BackgroundDownloadManager {
         val ok = file.renameTo(target)
         if (ok) {
             updateItem(id) { it.copy(fileName = target.name, file = target) }
+            saveImported(context)
         }
         return ok
     }
 
-    fun markImported(id: String) {
+    fun markImported(context: Context, id: String) {
         updateItem(id) { it.copy(imported = true) }
+        saveImported(context)
     }
 
     fun deleteItem(context: Context, id: String) {
-        jobs.remove(id)?.cancel()
         val item = _items.value.firstOrNull { it.id == id }
-        item?.file?.delete()
         _items.update { list -> list.filterNot { it.id == id } }
+        jobs.remove(id)?.cancel() // drops its connection and what it had written so far
+        item?.file?.delete()
+        saveImported(context)
         syncService(context.applicationContext)
     }
 
+    /** Takes everything that has ended off the list, and the files with it: nothing else leads to them. */
     fun clearCompleted(context: Context) {
-        _items.update { list -> list.filter { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING } }
-        syncService(context.applicationContext)
+        val (running, ended) = _items.value.partition { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING }
+        val gone = ended.mapTo(HashSet()) { it.id }
+        _items.update { list -> list.filterNot { it.id in gone } }
+        ended.forEach { it.file?.delete() }
+        saveImported(context)
+        if (running.isEmpty()) syncService(context.applicationContext)
     }
 
     private fun updateItem(id: String, transform: (DownloadItem) -> DownloadItem) {
         _items.update { list -> list.map { if (it.id == id) transform(it) else it } }
     }
 
+    private fun prefs(context: Context) = context.applicationContext.getSharedPreferences("notepad_downloads", Context.MODE_PRIVATE)
+
+    private fun saveImported(context: Context) {
+        val names = _items.value.filter { it.imported }.mapNotNullTo(HashSet()) { it.file?.name }
+        prefs(context).edit().putStringSet(KEY_IMPORTED, names).apply()
+    }
+
     private fun syncService(app: Context) {
+        noticedAt = System.currentTimeMillis()
         val list = _items.value
         val active = list.filter { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING }
         if (active.isEmpty()) {

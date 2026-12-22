@@ -18,6 +18,8 @@ data class RepoPdfListing(
     val repo: String,
     val branch: String,
     val paths: List<String>,
+    /** Whether GitHub left files out of its answer, as it does for very large repositories. */
+    val truncated: Boolean = false,
 )
 
 /** Result of pulling PDFs from a GitHub repository. */
@@ -81,11 +83,11 @@ object GitHubPdfImporter {
         coroutineContext.ensureActive()
         val branch = spec.branch ?: fetchDefaultBranch(spec.owner, spec.repo, cleanToken)
         coroutineContext.ensureActive()
-        val paths = fetchPdfPaths(spec.owner, spec.repo, branch, cleanToken)
+        val (paths, truncated) = fetchPdfPaths(spec.owner, spec.repo, branch, cleanToken)
         if (paths.isEmpty()) {
             throw IOException("No PDF files found in ${spec.owner}/${spec.repo} ($branch).")
         }
-        RepoPdfListing(spec.owner, spec.repo, branch, paths)
+        RepoPdfListing(spec.owner, spec.repo, branch, paths, truncated)
     }
 
     /** Enqueues the selected PDFs into [BackgroundDownloadManager] for parallel background download. */
@@ -137,7 +139,7 @@ object GitHubPdfImporter {
         onProgress(0, 0, "Scanning branch '$branch' for PDFs…")
         coroutineContext.ensureActive()
 
-        val pdfPaths = fetchPdfPaths(spec.owner, spec.repo, branch, cleanToken)
+        val (pdfPaths, _) = fetchPdfPaths(spec.owner, spec.repo, branch, cleanToken)
         if (pdfPaths.isEmpty()) {
             throw IOException("No PDF files found in ${spec.owner}/${spec.repo} ($branch).")
         }
@@ -178,11 +180,12 @@ object GitHubPdfImporter {
         return json.optString("default_branch", "main").ifEmpty { "main" }
     }
 
-    private fun fetchPdfPaths(owner: String, repo: String, branch: String, token: String): List<String> {
+    /** The PDFs in the repository, and whether GitHub cut the list short. */
+    private fun fetchPdfPaths(owner: String, repo: String, branch: String, token: String): Pair<List<String>, Boolean> {
         val encodedBranch = URLEncoder.encode(branch, "UTF-8")
         val body = httpGetString("$API_BASE/repos/$owner/$repo/git/trees/$encodedBranch?recursive=1", token)
         val json = JSONObject(body)
-        val tree = json.optJSONArray("tree") ?: return emptyList()
+        val tree = json.optJSONArray("tree") ?: return emptyList<String>() to false
         val result = mutableListOf<String>()
         for (i in 0 until tree.length()) {
             val item = tree.optJSONObject(i) ?: continue
@@ -193,7 +196,7 @@ object GitHubPdfImporter {
                 }
             }
         }
-        return result
+        return result to json.optBoolean("truncated")
     }
 
     private fun downloadRawFile(

@@ -971,7 +971,7 @@ private fun ExplorerSection(
                 }
                 Spacer(Modifier.weight(1f))
                 DownloadStatusPill(
-                    onClick = onOpenRepoImport,
+                    onClick = { showDownloadsNext(); onOpenRepoImport() },
                     modifier = Modifier.padding(end = 8.dp),
                 )
                 Text(
@@ -1842,7 +1842,7 @@ private fun ExplorerSection(
                     }
                     Spacer(Modifier.width(4.dp))
                     DownloadStatusPill(
-                        onClick = onOpenRepoImport,
+                        onClick = { showDownloadsNext(); onOpenRepoImport() },
                         modifier = Modifier.padding(end = 4.dp),
                     )
                     Text(
