@@ -1388,9 +1388,6 @@ private fun EditorScreen(
                             onDismiss = { splitPickerPane = null },
                         )
                     }
-                    devicePick?.let { pick ->
-                        com.xnotes.ui.DeviceFilesSheet(pick, onDismiss = { devicePick = null })
-                    }
                     cameraFor?.let { pane ->
                         com.xnotes.ui.AiCameraOverlay(
                             onCaptured = { bmp ->
@@ -1434,6 +1431,33 @@ private fun EditorScreen(
                 }
             }
         }
+    }
+    // The built-in file explorer and the camera are full-screen overlays, drawn at the screen's top
+    // level so import and export work from the backstage and the secret menu too — not only over an
+    // open note. (Inside the panes' own box they never appeared where the file menus are used.)
+    devicePick?.let { pick ->
+        com.xnotes.ui.DeviceFilesSheet(pick, onDismiss = { devicePick = null })
+    }
+    cameraFor?.let { pane ->
+        com.xnotes.ui.AiCameraOverlay(
+            onCaptured = { bmp ->
+                cameraFor = null
+                scope.launch {
+                    val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching {
+                            java.io.ByteArrayOutputStream().use { o ->
+                                bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, o)
+                                o.toByteArray()
+                            }
+                        }.getOrNull()
+                    }
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        if (pane.canvasOpen) pane.infinite.insertImage(bytes) else pane.insertImageAt(bytes, null)
+                    }
+                }
+            },
+            onCancel = { cameraFor = null },
+        )
     }
     // A PDF another app has written to since xnotes last did: which version it opens as is asked first.
     listOfNotNull(editor, editor.secondary).forEach { pane ->

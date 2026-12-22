@@ -72,7 +72,8 @@ internal fun DeviceFilesSheet(pick: DevicePick, onDismiss: () -> Unit) {
     val onAccent = palette.onAccent.toComposeColor()
 
     val appRoot = remember { DeviceFiles.appRoot(context) }
-    val sharedRoot = File("/storage/emulated/0") // shown as a root; readable once [canBrowse]
+    // The device's shared storage as a root; readable once [canBrowse].
+    val sharedRoot = remember { android.os.Environment.getExternalStorageDirectory() }
     var canBrowse by remember { mutableStateOf(DeviceFiles.canBrowse(context)) }
     var root by remember { mutableStateOf(appRoot) }
     var current by remember { mutableStateOf(appRoot) }
@@ -356,11 +357,11 @@ private fun EntryRow(
                 )
             }
         }
-        if (pick is DevicePick.Import && !entry.isDir && DeviceFiles.importable(entry.name)) {
+        if (pick is DevicePick.Import && !entry.isDir && DeviceFiles.importable(entry.name) && selected) {
             Icon(
-                if (selected) XnotesIcons.checkboxItem else XnotesIcons.check,
-                contentDescription = if (selected) "Selected" else "Not selected",
-                tint = if (selected) accent else faint.copy(alpha = 0.45f),
+                XnotesIcons.checkboxItem,
+                contentDescription = "Selected",
+                tint = accent,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -369,7 +370,11 @@ private fun EntryRow(
 
 /** How the path row labels [current]: "App storage", "App storage › notes", "Shared › Download". */
 private fun labelOf(root: File, current: File): String {
-    val rootLabel = if (root.name == "0" || root.path == "/storage/emulated/0") "Shared storage" else "App storage"
-    val rest = current.relativeTo(root).path
+    val rootLabel = if (root.name == "0" || root.path == android.os.Environment.getExternalStorageDirectory().path) {
+        "Shared storage"
+    } else {
+        "App storage"
+    }
+    val rest = runCatching { current.relativeTo(root).path }.getOrDefault(current.name)
     return if (rest.isEmpty() || rest == ".") rootLabel else "$rootLabel › ${rest.replace("/", " › ")}"
 }
