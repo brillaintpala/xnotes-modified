@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/brillaintpala/xnotes-android/releases/latest">
+  <a href="https://github.com/brillaintpala/xnotes-modified/releases">
     <img src="https://img.shields.io/github/v/release/brillaintpala/xnotes-android?style=flat-square&label=Latest%20APK&color=2ea44f" alt="Latest Release" />
   </a>
   <img src="https://img.shields.io/badge/Package-com.zui.notes-blue?style=flat-square" alt="Package com.zui.notes" />
@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/brillaintpala/xnotes-android/releases/latest"><strong>⬇️ Download Notepad Lite APK</strong></a>
+  <a href="https://github.com/brillaintpala/xnotes-modified/releases"><strong>⬇️ Download Notepad Lite APK</strong></a>
 </p>
 
 ---
@@ -81,7 +81,7 @@
 
 ## Install
 
-1. Go to **[Releases](https://github.com/brillaintpala/xnotes-android/releases/latest)**.
+1. Go to **[Releases](https://github.com/brillaintpala/xnotes-modified/releases)**.
 2. Download **`Notepad-Lite-com.zui.notes.apk`**.
 3. Install on Android 8.0+ (package ID: `com.zui.notes`).
 
