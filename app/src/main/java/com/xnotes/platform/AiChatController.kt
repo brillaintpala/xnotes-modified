@@ -259,8 +259,9 @@ object AiChatController {
 
     /** What to tell someone whose question failed with [e]. */
     private fun why(e: Exception): String = when (e) {
-        is java.net.UnknownHostException -> "Could not reach NVIDIA. Check your internet connection."
+        is java.net.UnknownHostException, is java.net.ConnectException -> "Could not reach NVIDIA. Check your internet connection."
         is java.net.SocketTimeoutException -> "NVIDIA took too long to answer. Try again, or pick a faster model."
+        is java.net.SocketException, is java.net.ProtocolException, is java.io.EOFException -> "The connection to NVIDIA broke off. Try again."
         else -> e.message ?: "Request failed."
     }
 
@@ -299,6 +300,12 @@ object AiChatController {
             fun due(): Boolean {
                 val now = System.currentTimeMillis()
                 return (now - lastUiEmitMs >= UI_EMIT_MS).also { if (it) lastUiEmitMs = now }
+            }
+            // The chat with what there is of the answer, and [ending] to say why there is no more; null if there is nothing.
+            fun cutShort(ending: String): List<AiMessage>? {
+                val written = answer.trim()
+                return if (written.isEmpty()) null
+                else history + AiMessage(isUser = false, text = "$written\n\n*($ending)*", thinking = thinking.trim())
             }
             try {
                 // Optional grounded Web Search (Tavily first -> SearXNG fallback)
@@ -352,9 +359,7 @@ object AiChatController {
                 }
                 if (active === run) persistCurrent(ctx)
             } catch (e: CancellationException) {
-                val written = answer.trim()
-                val kept = if (written.isEmpty()) null
-                else history + AiMessage(isUser = false, text = "$written\n\n*(Cancelled)*", thinking = thinking.trim())
+                val kept = cutShort("Cancelled")
                 run.update { cur ->
                     cur.copy(
                         messages = kept ?: cur.messages,
@@ -369,14 +374,17 @@ object AiChatController {
                 }
                 throw e
             } catch (e: Exception) {
+                val kept = cutShort("Cut off")
                 run.update {
                     it.copy(
+                        messages = kept ?: it.messages,
                         thinkingContent = "",
                         answerContent = "",
                         phase = if (it.phase == AiRequestPhase.RATE_LIMITED) AiRequestPhase.RATE_LIMITED else AiRequestPhase.ERROR,
                         errorText = why(e),
                     )
                 }
+                if (kept != null && active === run) persistCurrent(ctx)
             } finally {
                 finish(run, ctx)
             }
