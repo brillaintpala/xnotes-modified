@@ -378,13 +378,16 @@ object AiChatController {
                 throw e
             } catch (e: Exception) {
                 val kept = cutShort("Cut off")
+                val whyText = why(e)
                 run.update {
                     it.copy(
                         messages = kept ?: it.messages,
                         thinkingContent = "",
                         answerContent = "",
+                        // The status line must not stay frozen on "Connecting..." once the request is dead.
+                        statusText = whyText,
                         phase = if (it.phase == AiRequestPhase.RATE_LIMITED) AiRequestPhase.RATE_LIMITED else AiRequestPhase.ERROR,
-                        errorText = why(e),
+                        errorText = whyText,
                     )
                 }
                 if (kept != null && active === run) persistCurrent(ctx)

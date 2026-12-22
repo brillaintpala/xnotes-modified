@@ -212,6 +212,10 @@ internal object StudyTube {
         val streams = scope.async { runCatching { TubeCatalogue.streams(video) } }
         scope.launch {
             try {
+                if (!keyVerified(app)) {
+                    status = "Study Tube is off · NVIDIA did not accept this API key"
+                    return@launch
+                }
                 val verdict = StudyGate.judge(app, video)
                 if (verdict == StudyGate.Verdict.Distraction) {
                     status = "Blocked distraction · ${video.title.take(50)}"
@@ -229,6 +233,19 @@ internal object StudyTube {
                 checking = false
             }
         }
+    }
+
+    /** The key the last verification passed with; the check is redone whenever the key changes. */
+    private var verifiedKey: String? = null
+
+    /** Whether the saved key is one NVIDIA accepts — checked once per key, as the gate demands. */
+    suspend fun keyVerified(context: Context): Boolean {
+        val key = com.xnotes.platform.NvidiaAiClient.getApiKey(context)
+        if (key.isBlank()) return false
+        if (key == verifiedKey) return true
+        val ok = com.xnotes.platform.NvidiaAiClient.verifyKey(context)
+        verifiedKey = if (ok) key else null
+        return ok
     }
 
     private const val READY = "Study Gate always active · Search lectures to begin"
@@ -257,27 +274,36 @@ internal fun StudyTubeTab(covered: Boolean) {
     val cardBg = palette.surface.toComposeColor()
     val borderColor = palette.border.toComposeColor()
 
-    // With no NVIDIA key there is no gate to run, so Study Tube is off: nothing plays and the
-    // search waits until a key is set in the AI chat's model settings.
-    if (com.xnotes.platform.NvidiaAiClient.getApiKey(context).isBlank()) {
+    // With no key — or a key NVIDIA will not accept — there is no gate to run, so Study Tube is
+    // off: nothing plays and the search waits until the AI settings hold a key that verifies.
+    var keyOk by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(Unit) { keyOk = StudyTube.keyVerified(context) }
+    if (keyOk != true) {
         Column(
             Modifier.fillMaxSize().padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Text("Study Tube is off", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(8.dp))
             Text(
-                "It plays lessons through your NVIDIA API key, and no key is set.",
-                color = dimColor,
-                fontSize = 12.5.sp,
+                if (keyOk == null) "Checking your NVIDIA key…" else "Study Tube is off",
+                color = textColor,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
             )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "Add one in the AI chat's model settings to turn Study Tube on.",
-                color = dimColor.copy(alpha = 0.7f),
-                fontSize = 12.5.sp,
-            )
+            if (keyOk != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "It plays lessons through your NVIDIA API key — and no key NVIDIA accepts is set.",
+                    color = dimColor,
+                    fontSize = 12.5.sp,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Add or fix the key in the AI chat's model settings to turn Study Tube on.",
+                    color = dimColor.copy(alpha = 0.7f),
+                    fontSize = 12.5.sp,
+                )
+            }
         }
         return
     }

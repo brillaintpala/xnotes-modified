@@ -4,7 +4,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -186,6 +189,29 @@ object NvidiaAiClient {
     fun isVisionModel(id: String): Boolean = known?.firstOrNull { it.id == id }?.vision ?: NvidiaModels.looksVision(id)
 
     fun supportsReasoning(id: String): Boolean = known?.firstOrNull { it.id == id }?.reasoning ?: NvidiaModels.looksReasoning(id)
+
+    /**
+     * Whether NVIDIA accepts the saved key right now: the model list answers with it. A missing,
+     * refused or unreachable key is false — the Study Gate only opens for a verified key.
+     */
+    suspend fun verifyKey(context: Context): Boolean = withContext(Dispatchers.IO) {
+        val apiKey = getApiKey(context)
+        if (apiKey.isEmpty()) return@withContext false
+        runCatching {
+            val conn = (URL(MODELS_ENDPOINT).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = 20_000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Authorization", "Bearer $apiKey")
+            }
+            try {
+                conn.droppedOnCancel { it.responseCode in 200..299 }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrDefault(false)
+    }
 
     /**
      * Fetches the live catalogue. A chosen model that was on the list before and has gone from it is
@@ -403,10 +429,12 @@ object NvidiaAiClient {
 
         if (supportsReasoning(model)) {
             if (reasoningOn) {
+                // Only "low" and "high" are accepted across model families — super-vl takes
+                // none/low/high, moonshotai low/high/max — and "medium" gets the request refused.
                 val effort = when {
                     reasoningRate < 0.34f -> "low"
-                    reasoningRate < 0.67f -> "medium"
-                    else -> "high"
+                    reasoningRate < 0.67f -> "high"
+                    else -> if (model.startsWith("moonshotai/")) "max" else "high"
                 }
                 payload.put(
                     "chat_template_kwargs",
@@ -440,6 +468,11 @@ object NvidiaAiClient {
                     stream(apiKey, candidate, payload, onPhase, onThinkingDelta, onAnswerDelta)
                 }
             } catch (e: NvidiaHttpException) {
+                if (e.code == 504) {
+                    // It never started answering; that says nothing about the account, so just move on.
+                    if (first == null) first = e
+                    continue
+                }
                 if (e.code !in UNAVAILABLE) throw e
                 reportUnavailable(context, candidate)
                 if (first == null) first = e
@@ -457,6 +490,13 @@ object NvidiaAiClient {
         }
         val why = first!!
         if (tried.size == 1) throw why
+        if (why.code == 504) {
+            throw NvidiaHttpException(
+                504,
+                "No NVIDIA model started answering within ${STALL_MS / 1000} seconds. " +
+                    "Check the connection, or pick another model from the dropdown.",
+            )
+        }
         throw NvidiaHttpException(
             why.code,
             "None of the ${tried.size} NVIDIA ${if (wantVision) "vision " else ""}models tried would answer " +
@@ -467,6 +507,9 @@ object NvidiaAiClient {
 
     private val OPTIONAL_FIELDS = listOf("chat_template_kwargs", "reasoning_effort", "stream_options")
 
+    /** How long a model may stay totally silent before it counts as stalled: no headers, no lines. */
+    private const val STALL_MS = 45_000L
+
     private suspend fun stream(
         apiKey: String,
         model: String,
@@ -476,15 +519,30 @@ object NvidiaAiClient {
         onAnswerDelta: (CharSequence) -> Unit,
     ): StreamResult {
         onPhase(AiRequestPhase.CONNECTING)
-        val connection = post(CHAT_ENDPOINT, apiKey, "text/event-stream", 90_000)
+        val connection = post(CHAT_ENDPOINT, apiKey, "text/event-stream", STALL_MS.toInt())
+        val answered = java.util.concurrent.atomic.AtomicBoolean(false)
+        val stalled = java.util.concurrent.atomic.AtomicBoolean(false)
 
         val startedMs = System.currentTimeMillis()
         var firstAnswerMs = 0L
 
         return try {
+            coroutineScope {
+            // A model that never starts would hang the chat forever: HttpURLConnection gives a
+            // blocked write no timeout at all. After STALL_MS of silence the connection is dropped
+            // under the blocked call, which surfaces as the 504 the model loop moves past.
+            val watchdog = launch {
+                delay(STALL_MS)
+                if (!answered.get()) {
+                    stalled.set(true)
+                    runCatching { connection.disconnect() }
+                }
+            }
+            try {
             connection.droppedOnCancel { conn ->
                 conn.send(payload)
                 val code = conn.responseCode
+                answered.set(true)
 
                 // Capture actual NVIDIA API rate-limit headers (never fabricated)
                 val headersMap = conn.headerFields.filterKeys { it != null }.mapKeys { it.key!! }
@@ -558,6 +616,15 @@ object NvidiaAiClient {
                 onPhase(AiRequestPhase.COMPLETED)
                 StreamResult(answer = resolvedAnswer, thinking = finalThinking, thinkingSeconds = thinkSec)
             }
+            } finally {
+                watchdog.cancel()
+            }
+            }
+        } catch (e: IOException) {
+            if (stalled.get()) {
+                throw NvidiaHttpException(504, "'$model' did not start answering within ${STALL_MS / 1000} seconds")
+            }
+            throw e
         } finally {
             connection.disconnect()
         }
