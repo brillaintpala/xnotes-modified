@@ -231,10 +231,13 @@ fun AiAssistantSheet(
         AiChatController.startFreshWithPrompt(context, promptText, request.image)
     }
 
-    LaunchedEffect(chatState.messages.size) {
-        if (chatState.messages.isNotEmpty()) {
-            listState.animateScrollToItem(chatState.messages.lastIndex)
-        }
+    var shownChat by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(chatState.sessionId, chatState.messages.size) {
+        val last = chatState.messages.lastIndex
+        // An answer that is complete does not go back to its start under someone reading along.
+        val reading = shownChat == chatState.sessionId && listState.firstVisibleItemIndex == last && !chatState.messages[last].isUser
+        shownChat = chatState.sessionId
+        if (last >= 0 && !reading) listState.animateScrollToItem(last)
     }
 
     BackHandler {
@@ -432,8 +435,8 @@ fun AiAssistantSheet(
                                             NvidiaAiClient.setReasoningMode(context, mode)
                                             // The rate is what the model is sent, so each choice moves the slider to its end.
                                             val rate = when {
-                                                mode == "low" && reasoningRate >= 0.5f -> 0.2f
-                                                mode == "high" && reasoningRate < 0.5f -> 0.85f
+                                                mode == "low" && reasoningRate >= 0.34f -> 0.2f
+                                                mode == "high" && reasoningRate < 0.67f -> 0.85f
                                                 else -> reasoningRate
                                             }
                                             reasoningRate = rate
@@ -908,6 +911,7 @@ fun AiAssistantSheet(
                                             borderColor = borderColor,
                                             onCopyCode = { copyToClipboard(it) },
                                         )
+                                        val drawn = chatState.generatedImages[idx]
                                         Spacer(Modifier.height(6.dp))
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
@@ -916,7 +920,10 @@ fun AiAssistantSheet(
                                             Row(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(6.dp))
-                                                    .clickable { copyToClipboard(msg.text) }
+                                                    .clickable {
+                                                        if (drawn != null) ImageClipboard.copy(context, drawn.second, "Image copied")
+                                                        else copyToClipboard(msg.text)
+                                                    }
                                                     .padding(horizontal = 4.dp, vertical = 2.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -936,31 +943,29 @@ fun AiAssistantSheet(
                                                 )
                                             }
                                         }
-                                    }
-                                }
-                            }
-
-                            if (chatState.generatedImages.isNotEmpty()) {
-                                items(chatState.generatedImages) { (prompt, bmp) ->
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(cardBg)
-                                            .border(1.dp, borderColor, RoundedCornerShape(14.dp))
-                                            .padding(10.dp),
-                                    ) {
-                                        Text("Generated · $prompt", color = mutedColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Spacer(Modifier.height(6.dp))
-                                        Image(
-                                            bitmap = bmp.asImageBitmap(),
-                                            contentDescription = prompt,
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(max = 260.dp)
-                                                .clip(RoundedCornerShape(10.dp)),
-                                        )
+                                        drawn?.let { (prompt, bmp) ->
+                                            Spacer(Modifier.height(12.dp))
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(cardBg)
+                                                    .border(1.dp, borderColor, RoundedCornerShape(14.dp))
+                                                    .padding(10.dp),
+                                            ) {
+                                                Text("Generated · $prompt", color = mutedColor, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Spacer(Modifier.height(6.dp))
+                                                Image(
+                                                    bitmap = bmp.asImageBitmap(),
+                                                    contentDescription = prompt,
+                                                    contentScale = ContentScale.Fit,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(max = 260.dp)
+                                                        .clip(RoundedCornerShape(10.dp)),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

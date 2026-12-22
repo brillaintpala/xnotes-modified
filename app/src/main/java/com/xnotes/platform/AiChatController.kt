@@ -36,8 +36,17 @@ data class AiChatUiState(
     val searchNote: String? = null,
     val errorText: String? = null,
     val queue: List<QueuedPrompt> = emptyList(),
-    val generatedImages: List<Pair<String, Bitmap>> = emptyList(),
+    /** The pictures drawn in this chat, each with its prompt, by the place of the answer it came with. */
+    val generatedImages: Map<Int, Pair<String, Bitmap>> = emptyMap(),
 )
+
+/** What a question for a picture starts with, and the answer that comes with the picture. */
+private const val DRAW = "Generate image:"
+private const val DREW = "Generated image for:"
+
+/** Whether the question at [index] was for a picture: it says so, and no answer in words came of it. */
+internal fun asksForPicture(messages: List<AiMessage>, index: Int): Boolean =
+    messages[index].text.startsWith(DRAW) && messages.getOrNull(index + 1)?.text?.startsWith(DREW) != false
 
 /**
  * Process-scoped background AI controller so NVIDIA AI keeps streaming & answering
@@ -134,16 +143,25 @@ object AiChatController {
             _state.update { it.copy(queue = it.queue + QueuedPrompt(text = clean, image = image)) }
             return
         }
+        runStream(context.applicationContext, addQuestion(context, clean, image, title = clean))
+    }
 
+    /** Puts a question at the end of the chat, which it gives its [title] if it is the first. The chat with it. */
+    private fun addQuestion(context: Context, text: String, image: Bitmap?, title: String): List<AiMessage> {
+        val cur = _state.value
         val isFirst = cur.messages.isEmpty()
-        val sid = if (isFirst) UUID.randomUUID().toString() else cur.sessionId
-        val title = if (isFirst) clean.take(60) else cur.title
-        val newIdx = cur.messages.size
-        val next = cur.messages + AiMessage(isUser = true, text = clean, hasImage = image != null)
-        val nextImgs = if (image != null) cur.messageImages + (newIdx to image) else cur.messageImages
-        _state.update { it.copy(sessionId = sid, title = title, messages = next, messageImages = nextImgs, errorText = null) }
+        val next = cur.messages + AiMessage(isUser = true, text = text, hasImage = image != null)
+        _state.update {
+            it.copy(
+                sessionId = if (isFirst) UUID.randomUUID().toString() else cur.sessionId,
+                title = if (isFirst) title.take(60) else cur.title,
+                messages = next,
+                messageImages = if (image != null) cur.messageImages + (cur.messages.size to image) else cur.messageImages,
+                errorText = null,
+            )
+        }
         persistCurrent(context.applicationContext)
-        runStream(context.applicationContext, next)
+        return next
     }
 
     fun removeFromQueue(id: String) {
@@ -156,8 +174,9 @@ object AiChatController {
         if (cur.isResponding || cur.messages.isEmpty()) return
         val trimmed = if (!cur.messages.last().isUser) cur.messages.dropLast(1) else cur.messages
         if (trimmed.isEmpty()) return
-        _state.update { it.copy(messages = trimmed, errorText = null) }
-        runStream(context.applicationContext, trimmed)
+        val picture = asksForPicture(cur.messages, trimmed.lastIndex)
+        _state.update { it.copy(messages = trimmed, generatedImages = it.generatedImages - trimmed.size, errorText = null) }
+        if (picture) runDrawing(context.applicationContext, trimmed) else runStream(context.applicationContext, trimmed)
     }
 
     fun editAndResubmit(context: Context, userMessageIndex: Int, newText: String) {
@@ -166,6 +185,7 @@ object AiChatController {
         if (clean.isEmpty()) return
         val cur = _state.value
         if (userMessageIndex !in cur.messages.indices || !cur.messages[userMessageIndex].isUser) return
+        val picture = asksForPicture(cur.messages, userMessageIndex) && clean.startsWith(DRAW) && clean != DRAW
         abandon()
         val preservedImage = cur.messageImages[userMessageIndex]
         val keptImgs = cur.messageImages.filterKeys { it <= userMessageIndex }
@@ -177,47 +197,71 @@ object AiChatController {
             it.copy(
                 messages = kept,
                 messageImages = keptImgs,
+                generatedImages = it.generatedImages.filterKeys { at -> at < userMessageIndex },
                 errorText = null,
                 thinkingContent = "",
                 answerContent = "",
             )
         }
         persistCurrent(context.applicationContext)
-        runStream(context.applicationContext, kept)
+        if (picture) runDrawing(context.applicationContext, kept) else runStream(context.applicationContext, kept)
     }
 
     fun stopGenerating() {
         active?.job?.cancel()
     }
 
+    /** Draws [prompt] with the image model, as a question in the chat and its answer. */
     fun generateImage(context: Context, prompt: String) {
         init(context)
         val clean = prompt.trim()
         if (clean.isEmpty() || _state.value.isResponding) return
-        val ctx = context.applicationContext
+        runDrawing(context.applicationContext, addQuestion(context, "$DRAW $clean", null, title = clean))
+    }
+
+    /** Answers the last question of [history], which asks for a picture. */
+    private fun runDrawing(ctx: Context, history: List<AiMessage>) {
+        val prompt = history.last().text.removePrefix(DRAW).trim()
         val run = begin()
-        _state.update { it.copy(isResponding = true, errorText = null, statusText = "Generating image...") }
+        _state.update {
+            it.copy(
+                isResponding = true,
+                phase = AiRequestPhase.SENDING,
+                thinkingContent = "",
+                answerContent = "",
+                statusText = "Generating image...",
+                processSteps = emptyList(),
+                searchNote = null,
+                errorText = null,
+            )
+        }
         run.job = scope.launch {
             try {
-                val bmp = NvidiaAiClient.generateImage(ctx, clean) { st -> run.update { it.copy(statusText = st) } }
-                run.update { cur ->
-                    val next = cur.messages +
-                        AiMessage(isUser = true, text = "Generate image: $clean") +
-                        AiMessage(isUser = false, text = "Generated image for: **$clean**")
-                    cur.copy(
-                        messages = next,
-                        generatedImages = cur.generatedImages + (clean to bmp),
+                val picture = NvidiaAiClient.generateImage(ctx, prompt) { st -> run.update { it.copy(statusText = st) } }
+                run.update {
+                    it.copy(
+                        messages = history + AiMessage(isUser = false, text = "$DREW **$prompt**"),
+                        generatedImages = it.generatedImages + (history.size to (prompt to picture)),
+                        phase = AiRequestPhase.COMPLETED,
                     )
                 }
                 if (active === run) persistCurrent(ctx)
             } catch (e: CancellationException) {
-                throw e // stopped by the user
+                run.update { it.copy(phase = AiRequestPhase.CANCELLED) }
+                throw e
             } catch (e: Exception) {
-                run.update { it.copy(errorText = e.message ?: "Image generation failed.") }
+                run.update { it.copy(phase = AiRequestPhase.ERROR, errorText = why(e)) }
             } finally {
                 finish(run, ctx)
             }
         }
+    }
+
+    /** What to tell someone whose question failed with [e]. */
+    private fun why(e: Exception): String = when (e) {
+        is java.net.UnknownHostException -> "Could not reach NVIDIA. Check your internet connection."
+        is java.net.SocketTimeoutException -> "NVIDIA took too long to answer. Try again, or pick a faster model."
+        else -> e.message ?: "Request failed."
     }
 
     /** Closes [run] and goes on to what was queued behind it, unless it was left behind already. */
@@ -330,11 +374,7 @@ object AiChatController {
                         thinkingContent = "",
                         answerContent = "",
                         phase = if (it.phase == AiRequestPhase.RATE_LIMITED) AiRequestPhase.RATE_LIMITED else AiRequestPhase.ERROR,
-                        errorText = when (e) {
-                            is java.net.UnknownHostException -> "Could not reach NVIDIA. Check your internet connection."
-                            is java.net.SocketTimeoutException -> "NVIDIA took too long to answer. Try again, or pick a faster model."
-                            else -> e.message ?: "Request failed."
-                        },
+                        errorText = why(e),
                     )
                 }
             } finally {

@@ -20,11 +20,11 @@ object ImageClipboard {
     @Volatile
     private var last: Bitmap? = null
 
-    fun copy(context: Context, bitmap: Bitmap) {
+    fun copy(context: Context, bitmap: Bitmap, done: String = "Image copied — tap Paste Image in AI chat") {
         last = bitmap
         val app = context.applicationContext
         io.launch { SystemClipboard.putImage(app, bitmap, "Notepad AI") }
-        Toast.makeText(context, "Image copied — tap Paste Image in AI chat", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, done, Toast.LENGTH_SHORT).show()
     }
 
     suspend fun paste(context: Context): Bitmap? {

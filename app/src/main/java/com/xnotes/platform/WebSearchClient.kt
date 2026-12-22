@@ -135,7 +135,8 @@ object WebSearchClient {
                 val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
                 when {
                     code == 401 || code == 403 -> throw IOException(if (apiKey != null) "Tavily refused the API key (HTTP $code)" else "Tavily needs an API key here (HTTP $code)")
-                    code == 402 || code == 429 || code == 432 || code == 433 -> throw IOException("Tavily quota used up (HTTP $code)")
+                    code == 402 || code == 429 || code == 432 || code == 433 ->
+                        throw IOException(if (apiKey != null) "Tavily quota used up (HTTP $code)" else "Tavily allows no more searches without a key for now")
                     code !in 200..299 -> throw IOException("Tavily HTTP $code")
                 }
                 val arr = JSONObject(body).optJSONArray("results") ?: JSONArray()
