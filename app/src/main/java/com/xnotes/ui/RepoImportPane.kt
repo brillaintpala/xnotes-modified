@@ -725,8 +725,7 @@ private fun DownloadsTab(
                         if (editor.browseRoot == null) editor.useInternalStorage()
                         val imports = batch.mapNotNull { item ->
                             val f = item.file ?: return@mapNotNull null
-                            BackgroundDownloadManager.markImported(context, item.id)
-                            PendingImport(f.nameWithoutExtension, Uri.fromFile(f).toString())
+                            PendingImport(f.nameWithoutExtension, Uri.fromFile(f).toString(), downloadId = item.id)
                         }
                         if (imports.isNotEmpty()) {
                             editor.requestImports(imports)
@@ -828,11 +827,12 @@ private fun DownloadsTab(
                                 Button(
                                     onClick = {
                                         val f = item.file
-                                        if (f != null && f.exists()) {
+                                        if (!item.pdf) {
+                                            editor.message = "Only a PDF can become a note, and ${item.fileName} is not one."
+                                        } else if (f != null && f.exists()) {
                                             if (editor.browseRoot == null) editor.useInternalStorage()
-                                            BackgroundDownloadManager.markImported(context, item.id)
                                             editor.requestImports(
-                                                listOf(PendingImport(f.nameWithoutExtension, Uri.fromFile(f).toString()))
+                                                listOf(PendingImport(f.nameWithoutExtension, Uri.fromFile(f).toString(), downloadId = item.id))
                                             )
                                             onImported()
                                         }

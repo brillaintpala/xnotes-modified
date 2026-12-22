@@ -200,8 +200,8 @@ class TrashItem(val wrapperDocId: String, val entry: BrowseEntry, val path: List
 /** A document from Recent as the explorer shows it: the file now, when it was opened and the folder it sits in. */
 class RecentEntry(val entry: BrowseEntry, val opened: Long, val where: String?)
 
-/** A picked PDF awaiting a name before it's imported into the explorer's current folder. */
-data class PendingImport(val defaultName: String, val uri: String, val markdown: Boolean = false)
+/** A picked PDF awaiting a name before it's imported into the explorer's current folder; [downloadId] is the download it came from, if any. */
+data class PendingImport(val defaultName: String, val uri: String, val markdown: Boolean = false, val downloadId: String? = null)
 
 /** How far a multi-file PDF import has got; drives the count in the import dialog. */
 data class ImportProgress(val done: Int, val total: Int)
@@ -5414,11 +5414,10 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
     suspend fun commitImport(treeUri: String, parentDocId: String, rawName: String, asPdf: Boolean = false): String? {
         val pending = pendingImport ?: return null
         importCancelled.set(false)
+        lastImportError = null
         val uri = if (pending.markdown) {
-            lastImportError = null
             readMarkdown(pending.uri)?.let { createMarkdownNoteFile(treeUri, parentDocId, rawName, it) }
         } else if (asPdf && isUnderTree(pending.uri, treeUri)) {
-            lastImportError = null
             pending.uri // already a PDF in the folder: there is nothing to copy
         } else {
             val staged = runCatching {
@@ -5466,6 +5465,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         val items = pendingImports
         if (items.isEmpty() || importing) return 0 // a second tap while the first lot is landing
         importCancelled.set(false)
+        lastImportError = null
         importing = true
         importProgress = ImportProgress(0, items.size)
         return try {
@@ -5484,7 +5484,10 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
                             try {
                                 val made = if (asPdf) createPdfCopy(treeUri, parentDocId, item.defaultName, staged)
                                 else pick.make { createPdfNoteFile(treeUri, parentDocId, item.defaultName, staged, it) }
-                                if (made != null) done++
+                                if (made != null) {
+                                    done++
+                                    item.downloadId?.let { com.xnotes.platform.BackgroundDownloadManager.markImported(appContext, it) }
+                                }
                             } finally {
                                 staged.delete()
                             }
@@ -5506,6 +5509,9 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
 
     /** Aborts an in-flight import (the dialog's Cancel) so its stream-copy stops at the next buffer. */
     fun cancelImportInProgress() { importCancelled.set(true) }
+
+    /** Whether the last import ended because the user stopped it, which is no failure to report. */
+    val importStopped: Boolean get() = importCancelled.get()
 
     /**
      * Convert the stored file at [uri] in place: a note into an xnotes PDF, or a PDF into a note.

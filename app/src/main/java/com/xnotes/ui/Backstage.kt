@@ -1964,9 +1964,16 @@ private fun ExplorerSection(
         // Asked once for all of them: each stays a PDF, or each becomes a note.
         fun land(asPdf: Boolean) {
             scope.launch {
+                if (editor.importing) return@launch // a second tap, with the first lot already landing
                 val n = editor.commitImportsAsync(root, currentDocId, asPdf)
                 refreshKey++
-                if (n > 0) editor.message = context.resources.getQuantityString(R.plurals.imported_pdfs, n, n)
+                val all = pendingImports.size
+                when {
+                    n == all || n > 0 && editor.importStopped -> editor.message = context.resources.getQuantityString(R.plurals.imported_pdfs, n, n)
+                    editor.importStopped -> Unit
+                    n > 0 -> editor.message = context.getString(R.string.import_progress, n, all)
+                    else -> editor.message = context.getString(if (editor.lastImportError == PdfOpenError.PASSWORD) R.string.err_pdf_password else R.string.err_save_that_note)
+                }
             }
         }
         // The Preferences answer stands in for the question when one is set.
