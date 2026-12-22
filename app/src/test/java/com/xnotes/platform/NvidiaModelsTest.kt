@@ -142,4 +142,24 @@ class NvidiaModelsTest {
             NvidiaModels.smallestFirst(ids.map { NvidiaModel(it) }).map { it.id },
         )
     }
+
+    @Test
+    fun standIns_skipTheFailedAndPutTheDeniedLast() {
+        assertEquals(7, models.count { it.vision })
+        assertEquals(
+            listOf(
+                "qwen/qwen4-35b-a3b", "google/gemma-3-12b-it", "google/gemma-3-4b-it", "nvidia/cosmos-reason2-8b",
+                "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "moonshotai/kimi-k3.1-pro",
+            ),
+            NvidiaModels.fallbacks(models, "nvidia/nemotron-3.5-super-vl-120b-a12b", vision = true, denied = setOf("moonshotai/kimi-k3.1-pro")),
+        )
+    }
+
+    @Test
+    fun standIns_forAQuestionWithoutAPicture_includeVisionModels() {
+        val standIns = NvidiaModels.fallbacks(models, "nvidia/nemotron-3.5-super-vl-120b-a12b", vision = false, denied = emptySet())
+        assertTrue("qwen/qwen4-35b-a3b" in standIns)
+        assertTrue("google/gemma-3-12b-it" in standIns)
+        assertFalse("nvidia/nemotron-3.5-super-vl-120b-a12b" in standIns)
+    }
 }

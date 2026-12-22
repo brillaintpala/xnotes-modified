@@ -186,6 +186,15 @@ object NvidiaModels {
     fun smallestFirst(models: List<NvidiaModel>): List<NvidiaModel> =
         models.sortedBy { SIZE.find(it.id.lowercase())?.groupValues?.get(1)?.toDouble() ?: Double.MAX_VALUE }
 
+    /**
+     * Models to ask when [failed] will not answer: everything else of the kind the question needs,
+     * with the ones [denied] holds last, since this account has turned those away already.
+     */
+    fun fallbacks(models: List<NvidiaModel>, failed: String, vision: Boolean, denied: Set<String>): List<String> =
+        models.filter { it.id != failed && (!vision || it.vision) }
+            .sortedBy { if (it.id in denied) 1 else 0 }
+            .map { it.id }
+
     /** Whether [query] is an id typed in full, so a model NVIDIA serves but does not list can still be used. */
     fun isTypedId(query: String): Boolean = Regex("[\\w.-]+/[\\w.:-]+").matches(query.trim())
 

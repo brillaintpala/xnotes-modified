@@ -394,6 +394,7 @@ fun AiAssistantSheet(
                             AiModelPicker(
                                 selected = selectedTextModel,
                                 models = models,
+                                denied = NvidiaAiClient.deniedModels(context),
                                 status = modelRefreshNote,
                                 onOpen = { if (NvidiaAiClient.isModelCacheStale(context)) refreshModels() },
                                 onSelect = { m ->
@@ -406,6 +407,7 @@ fun AiAssistantSheet(
                             AiModelPicker(
                                 selected = selectedVisionModel,
                                 models = visionModels,
+                                denied = NvidiaAiClient.deniedModels(context),
                                 status = modelRefreshNote,
                                 onOpen = { if (NvidiaAiClient.isModelCacheStale(context)) refreshModels() },
                                 onSelect = { m ->
@@ -418,6 +420,7 @@ fun AiAssistantSheet(
                             AiModelPicker(
                                 selected = selectedImageGenModel,
                                 models = NvidiaAiClient.IMAGE_GEN_MODELS,
+                                denied = NvidiaAiClient.deniedModels(context),
                                 onSelect = { m ->
                                     selectedImageGenModel = m
                                     NvidiaAiClient.setImageGenModel(context, m)
@@ -601,6 +604,7 @@ fun AiAssistantSheet(
                         AiModelPicker(
                             selected = selectedTextModel,
                             models = models,
+                            denied = NvidiaAiClient.deniedModels(context),
                             compact = true,
                             status = modelRefreshNote,
                             onOpen = { if (NvidiaAiClient.isModelCacheStale(context)) refreshModels() },

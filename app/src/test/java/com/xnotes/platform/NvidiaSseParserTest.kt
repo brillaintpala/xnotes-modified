@@ -159,6 +159,8 @@ class NvidiaSseParserTest {
         assertTrue(NvidiaSseParser.mapHttpError(401, "m", null, null).contains("401"))
         assertTrue(NvidiaSseParser.mapHttpError(403, "m", null, null).contains("403"))
         assertTrue(NvidiaSseParser.mapHttpError(404, "m", null, null).contains("404"))
+        assertTrue(NvidiaSseParser.mapHttpError(404, "m", null, "Function '1': Not found for account '2'").contains("not enabled"))
+        assertTrue(NvidiaSseParser.mapHttpError(404, "m", null, "Model not found").contains("not found"))
         assertTrue(NvidiaSseParser.mapHttpError(402, "m", null, null).contains("credits"))
         assertTrue(NvidiaSseParser.mapHttpError(410, "m", null, null).contains("retired 'm'"))
         assertTrue(NvidiaSseParser.mapHttpError(408, "m", null, null).contains("408"))

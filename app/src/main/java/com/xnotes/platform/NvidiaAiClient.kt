@@ -24,6 +24,9 @@ import java.net.URL
 /** NVIDIA answered with an HTTP error; [code] lets a caller tell a withdrawn model from a rate limit. */
 class NvidiaHttpException(val code: Int, message: String) : IOException(message)
 
+/** A drawn picture, and why a stand-in drew it instead of the model picked, when one did. */
+class GeneratedImage(val bitmap: Bitmap, val note: String?)
+
 /**
  * [history] as turns that alternate, each the places of its messages: a question that got no answer goes
  * with the one after it, because some models refuse two in a row, and one failed answer would then fail
@@ -61,6 +64,10 @@ object NvidiaAiClient {
     private const val KEY_REASONING_RATE = "reasoning_rate"
     private const val KEY_CACHED_MODELS = "cached_text_models"
     private const val KEY_MODELS_UPDATED_AT = "models_updated_at"
+    private const val KEY_DENIED = "denied_models"
+
+    /** Answers that make a stand-in worth trying: the model is the problem, not the request. */
+    private val UNAVAILABLE = setOf(403, 404, 410)
 
     private const val API_BASE = "https://integrate.api.nvidia.com/v1"
     private const val CHAT_ENDPOINT = "$API_BASE/chat/completions"
@@ -124,6 +131,19 @@ object NvidiaAiClient {
 
     private fun saveModel(context: Context, key: String, model: String, default: String) {
         prefs(context).edit().putString(key, model.trim().ifBlank { default }).apply()
+    }
+
+    /** Models that turned this account away, or have been withdrawn. */
+    fun deniedModels(context: Context): Set<String> =
+        prefs(context).getStringSet(KEY_DENIED, emptySet()).orEmpty().toSet()
+
+    /** Says [id] will not answer on this account, so the picker can say so and stand-ins come first. */
+    fun reportUnavailable(context: Context, id: String) {
+        prefs(context).edit().putStringSet(KEY_DENIED, deniedModels(context) + id).apply()
+    }
+
+    private fun clearUnavailable(context: Context, id: String) {
+        prefs(context).edit().putStringSet(KEY_DENIED, deniedModels(context) - id).apply()
     }
 
     /** "off", "low", or "high" */
@@ -311,6 +331,8 @@ object NvidiaAiClient {
         val answer: String,
         val thinking: String,
         val thinkingSeconds: Int,
+        /** Why a stand-in answered instead of the model picked, when one did. */
+        val note: String? = null,
     )
 
     /**
@@ -400,14 +422,47 @@ object NvidiaAiClient {
             }
         }
 
-        try {
-            stream(apiKey, model, payload, onPhase, onThinkingDelta, onAnswerDelta)
-        } catch (e: NvidiaHttpException) {
-            // A model that does not know one of the optional fields refuses the whole request, so ask again without them.
-            if (e.code != 400 || OPTIONAL_FIELDS.none { payload.has(it) }) throw e
-            OPTIONAL_FIELDS.forEach { payload.remove(it) }
-            stream(apiKey, model, payload, onPhase, onThinkingDelta, onAnswerDelta)
+        // The model picked first; when it will not answer on this account, its stand-ins, the ones
+        // this account has answered with before ahead of those it has refused already.
+        val wantVision = shown.isNotEmpty()
+        val tried = listOf(model) +
+            NvidiaModels.fallbacks(catalogue(context), model, wantVision, deniedModels(context)).take(3)
+        var first: NvidiaHttpException? = null
+        for (candidate in tried) {
+            payload.put("model", candidate)
+            val result = try {
+                try {
+                    stream(apiKey, candidate, payload, onPhase, onThinkingDelta, onAnswerDelta)
+                } catch (e: NvidiaHttpException) {
+                    // A model that does not know one of the optional fields refuses the whole request, so ask again without them.
+                    if (e.code != 400 || OPTIONAL_FIELDS.none { payload.has(it) }) throw e
+                    OPTIONAL_FIELDS.forEach { payload.remove(it) }
+                    stream(apiKey, candidate, payload, onPhase, onThinkingDelta, onAnswerDelta)
+                }
+            } catch (e: NvidiaHttpException) {
+                if (e.code !in UNAVAILABLE) throw e
+                reportUnavailable(context, candidate)
+                if (first == null) first = e
+                continue
+            }
+            if (candidate == model) return@withContext result
+            clearUnavailable(context, candidate)
+            // Keep answering with the model that did, so the next question starts there, unless the
+            // one that failed was typed in by hand: that choice is the user's own.
+            if (catalogue(context).any { it.id == model }) {
+                if (model == currentModel) setModel(context, candidate)
+                if (wantVision) setVisionModel(context, candidate)
+            }
+            return@withContext result.copy(note = "${refusalWording(first!!, model)} — this answer comes from '$candidate'")
         }
+        val why = first!!
+        if (tried.size == 1) throw why
+        throw NvidiaHttpException(
+            why.code,
+            "None of the ${tried.size} NVIDIA ${if (wantVision) "vision " else ""}models tried would answer " +
+                "(HTTP ${why.code}). Pick another one from the dropdown" +
+                if (why.code == 410) "." else ", or ask NVIDIA to enable them for your account.",
+        )
     }
 
     private val OPTIONAL_FIELDS = listOf("chat_template_kwargs", "reasoning_effort", "stream_options")
@@ -511,38 +566,69 @@ object NvidiaAiClient {
     /**
      * Generates an image using NVIDIA's GenAI endpoint:
      * https://ai.api.nvidia.com/v1/genai/{publisher}/{model}
+     * When the model picked will not answer on this account, its stand-ins are tried, the ones this
+     * account has drawn with before ahead of those it has refused already.
      */
     suspend fun generateImage(
         context: Context,
         prompt: String,
         onStatus: (String) -> Unit = {},
-    ): Bitmap = withContext(Dispatchers.IO) {
+    ): GeneratedImage = withContext(Dispatchers.IO) {
         val apiKey = getApiKey(context)
         if (apiKey.isEmpty()) {
             throw IOException("Missing NVIDIA API key. Paste your nvapi-... key in Settings.")
         }
         val model = getImageGenModel(context)
-        onStatus("Generating image with $model...")
+        val tried = listOf(model) + IMAGE_GEN_MODELS.map { it.id }.filter { it != model }
+            .sortedBy { if (it in deniedModels(context)) 1 else 0 }
+            .take(2)
+        var first: NvidiaHttpException? = null
+        for ((i, candidate) in tried.withIndex()) {
+            onStatus("Generating image with $candidate...")
+            val bitmap = try {
+                generateImageOnce(apiKey, candidate, prompt)
+            } catch (e: NvidiaHttpException) {
+                if (e.code !in UNAVAILABLE) throw e
+                reportUnavailable(context, candidate)
+                if (first == null) first = e
+                if (i + 1 < tried.size) onStatus("'$candidate' will not answer (HTTP ${e.code}) — trying '${tried[i + 1]}'...")
+                continue
+            }
+            if (candidate == model) return@withContext GeneratedImage(bitmap, null)
+            clearUnavailable(context, candidate)
+            setImageGenModel(context, candidate)
+            return@withContext GeneratedImage(bitmap, "${refusalWording(first!!, model)} — drawn by '$candidate' instead")
+        }
+        val why = first!!
+        throw IOException("None of the image models would answer (HTTP ${why.code}). Pick another image model in Settings.")
+    }
 
+    private suspend fun generateImageOnce(apiKey: String, model: String, prompt: String): Bitmap {
         val connection = post("$GENAI_BASE/$model", apiKey, "application/json", 90_000)
         try {
             val body = connection.droppedOnCancel { conn ->
                 conn.send(imageRequest(model, prompt))
-                try {
-                    readBody(conn, "the image", model)
-                } catch (e: NvidiaHttpException) {
-                    throw if (e.code == 404 || e.code == 410) IOException("'$model' is no longer hosted (HTTP ${e.code}). Pick another image model in Settings.") else e
-                }
+                readBody(conn, "the image", model)
             }
             val root = JSONObject(body)
             val b64 = root.optJSONArray("artifacts")?.optJSONObject(0)?.optString("base64")
                 ?: root.optString("image")
             if (b64.isNullOrBlank()) throw IOException("No image returned by NVIDIA GenAI.")
             val bytes = Base64.decode(b64, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                 ?: throw IOException("Could not decode generated image.")
         } finally {
             connection.disconnect()
+        }
+    }
+
+    /** What to tell the user when [model] will not answer on this account. */
+    private fun refusalWording(e: NvidiaHttpException, model: String): String {
+        val said = e.message.orEmpty()
+        return when {
+            e.code == 410 || "retired" in said -> "'$model' has been retired"
+            "not enabled" in said || "not have access" in said -> "NVIDIA has not enabled '$model' for your account"
+            else -> "'$model' would not answer (HTTP ${e.code})"
         }
     }
 

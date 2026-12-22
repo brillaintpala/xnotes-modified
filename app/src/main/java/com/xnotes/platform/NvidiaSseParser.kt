@@ -218,7 +218,11 @@ class NvidiaSseParser {
                 400 -> bodyMessage?.ifBlank { null } ?: "Invalid request (HTTP 400). Check your prompt or model."
                 401 -> "Authentication failed (HTTP 401). Check your NVIDIA nvapi-... key in Settings."
                 403 -> "Access denied (HTTP 403). Your NVIDIA account may not have access to '$model'."
-                404 -> "Model '$model' not found (HTTP 404). Pick another model from the dropdown."
+                404 -> if (bodyMessage != null && bodyMessage.contains("account", ignoreCase = true)) {
+                    "NVIDIA has not enabled '$model' for your account (HTTP 404). Pick another model from the dropdown."
+                } else {
+                    "Model '$model' not found (HTTP 404). Pick another model from the dropdown."
+                }
                 410 -> "NVIDIA has retired '$model' (HTTP 410). Pick another model from the dropdown."
                 402 -> "Your NVIDIA account is out of credits (HTTP 402). See build.nvidia.com."
                 408 -> "Request timed out (HTTP 408). Please try again."

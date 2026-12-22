@@ -6,6 +6,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.xnotes.platform.NvidiaAiClient
+import com.xnotes.platform.NvidiaHttpException
+import com.xnotes.platform.NvidiaModels
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -232,17 +234,33 @@ private class CaptionTranslator(
         asked += stretch
         val lines = cues.subList(from, minOf(from + STRETCH, cues.size)).map { it.text }
         scope.launch {
-            try {
-                val answer = NvidiaAiClient.complete(context, NvidiaAiClient.getModel(context), instructions(), CaptionFile.numbered(lines), MAX_TOKENS)
-                CaptionFile.answers(answer, lines.size).forEachIndexed { i, text -> done[from + i] = text ?: lines[i] }
-                onNote("")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                asked -= stretch
-                restUntil = SystemClock.elapsedRealtime() + REST_MS
-                onNote("AI could not translate: ${e.message ?: "no answer"}")
+            // The chat model first; when it will not answer on this account, its stand-ins.
+            val main = NvidiaAiClient.getModel(context)
+            val standIns = NvidiaModels.fallbacks(NvidiaAiClient.catalogue(context), main, vision = false, denied = NvidiaAiClient.deniedModels(context)).take(2)
+            var last: Exception? = null
+            for (model in listOf(main) + standIns) {
+                try {
+                    val answer = NvidiaAiClient.complete(context, model, instructions(), CaptionFile.numbered(lines), MAX_TOKENS)
+                    CaptionFile.answers(answer, lines.size).forEachIndexed { i, text -> done[from + i] = text ?: lines[i] }
+                    onNote("")
+                    return@launch
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: NvidiaHttpException) {
+                    if (e.code !in setOf(403, 404, 410)) {
+                        last = e
+                        break
+                    }
+                    NvidiaAiClient.reportUnavailable(context, model)
+                    last = e
+                } catch (e: Exception) {
+                    last = e
+                    break
+                }
             }
+            asked -= stretch
+            restUntil = SystemClock.elapsedRealtime() + REST_MS
+            onNote("AI could not translate: ${last?.message ?: "no answer"}")
         }
     }
 

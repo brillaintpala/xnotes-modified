@@ -62,6 +62,7 @@ private const val SEARCHABLE_FROM = 7
 internal fun AiModelPicker(
     selected: String,
     models: List<NvidiaModel>,
+    denied: Set<String> = emptySet(),
     compact: Boolean = false,
     status: String? = null,
     onOpen: () -> Unit = {},
@@ -115,6 +116,19 @@ internal fun AiModelPicker(
                         .padding(horizontal = 5.dp, vertical = 2.dp),
                 )
             }
+            if (selected in denied) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Unavailable",
+                    color = dim,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(dim.copy(alpha = 0.12f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                )
+            }
             Spacer(Modifier.width(6.dp))
             Icon(
                 if (models.size >= SEARCHABLE_FROM) XnotesIcons.search else XnotesIcons.chevronDown,
@@ -162,6 +176,9 @@ internal fun AiModelPicker(
                                     )
                                     if (model.vision) {
                                         Text("Vision", color = accent, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                                    }
+                                    if (model.id in denied) {
+                                        Text("Unavailable", color = dim, fontSize = 10.sp, fontWeight = FontWeight.Medium)
                                     }
                                     if (isSelected) {
                                         Icon(XnotesIcons.check, contentDescription = "In use", tint = accent, modifier = Modifier.size(14.dp))

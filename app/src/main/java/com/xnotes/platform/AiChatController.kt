@@ -240,8 +240,11 @@ object AiChatController {
                 val picture = NvidiaAiClient.generateImage(ctx, prompt) { st -> run.update { it.copy(statusText = st) } }
                 run.update {
                     it.copy(
-                        messages = history + AiMessage(isUser = false, text = "$DREW **$prompt**"),
-                        generatedImages = it.generatedImages + (history.size to (prompt to picture)),
+                        messages = history + AiMessage(
+                            isUser = false,
+                            text = "$DREW **$prompt**" + (picture.note?.let { note -> "\n\n*($note)*" } ?: ""),
+                        ),
+                        generatedImages = it.generatedImages + (history.size to (prompt to picture.bitmap)),
                         phase = AiRequestPhase.COMPLETED,
                     )
                 }
