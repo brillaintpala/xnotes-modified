@@ -41,10 +41,12 @@
 
 ### 1. Hidden PDF Importer (Triple-Tap `Notepad`)
 1. On the Home screen, tap **`Notepad`** in the **top-right corner** (or sidebar header) **3 times consecutively**.
-2. The **PDF Importer** opens with three tabs:
+2. The **PDF Importer** opens with four tabs:
    - **GitHub**: Enter any public or private repository (`owner/repo` or full URL) + optional **PAN / Personal Access Token**, or tap the one-click **`IIT-JEE-Materials`** preset. Browse folders just like on GitHub, use **Quick search**, check specific PDFs or entire folders, and download them in parallel.
    - **Pull from Web**: Built-in restricted browser locked to **`https://annas-archive.is/`** (blocks distracting external sites while allowing all download domains/CDNs to download automatically).
+   - **Study Tube**: Search YouTube for videos, playlists, and channels, with no account and no adverts. The AI **Study Gate** looks at every video you tap and plays only lessons (without an NVIDIA API key in the AI settings, videos play unchecked).
    - **Downloads**: Track parallel background downloads, **rename** files after download, delete, or **Import to Notepad** individually or all at once.
+3. A Study Tube video keeps playing in a **small window over your notes**, in the background, and with the screen off. The player has quality and soundtrack choice, `0.5x`–`2.0x` speed, translated subtitles and spoken dubbing, Fit/Fill/Zoom, Loop, Lock, and sponsor skipping.
 
 ### 2. Background Parallel Downloads + Top-Right Progress Pill
 - Up to **4 parallel downloads** run via an Android foreground service, so downloads keep going even if you switch apps or lock your screen.
@@ -100,3 +102,5 @@ cd xnotes-android
 ## License
 
 Released under the [MIT License](LICENSE).
+
+Study Tube is built on [NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor), which is licensed under the [GPL-3.0](app/src/main/assets/licenses/newpipe-extractor.txt), so an APK that contains it is distributed under the GPL-3.0 as a whole.
