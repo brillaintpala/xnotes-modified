@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -140,7 +141,8 @@ internal fun RepoImportPane(
     val accentColor = palette.accent.toComposeColor()
     val onAccentColor = palette.onAccent.toComposeColor()
 
-    Column(Modifier.fillMaxSize()) {
+    // It ends at the keyboard's edge, so the last results and a text box low on a web page stay in reach.
+    Column(Modifier.fillMaxSize().imePadding()) {
         // Top bar with Back, Title, and top-right DownloadStatusPill
         Row(
             Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
