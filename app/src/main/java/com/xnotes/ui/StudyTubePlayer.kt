@@ -104,6 +104,9 @@ private const val POSITION_MS = 250L
 /** Narrower than this the top row has room for the title and Full only, and the other pills move to the row below. */
 private val ROOMY_WIDTH = 560.dp
 
+/** Half a player this high has room for half the play button above the pills and the slider. */
+private val ROOMY_HALF = 155.dp
+
 /** The brightness dragged to, kept from one player to the next; the device's own until then. */
 private var brightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
 
@@ -316,6 +319,8 @@ internal fun StudyTubePlayer(fullscreen: Boolean) {
         contentAlignment = Alignment.Center,
     ) {
         val roomy = maxWidth >= ROOMY_WIDTH
+        // On a phone held sideways the pills would cover the play button's lower edge.
+        val lift = (ROOMY_HALF - maxHeight / 2).coerceIn(0.dp, 40.dp)
         val ratio = TubePlayer.ratio.coerceIn(0.4f, 3.0f)
         val picture = when (TubePlayer.fit) {
             TubeFit.FIT -> min(maxWidth, maxHeight * ratio).let { Modifier.requiredSize(it, it / ratio) }
@@ -439,7 +444,7 @@ internal fun StudyTubePlayer(fullscreen: Boolean) {
                 }
 
                 Row(
-                    modifier = Modifier.align(Alignment.Center),
+                    modifier = Modifier.align(Alignment.Center).offset(y = -lift),
                     horizontalArrangement = Arrangement.spacedBy(24.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -526,7 +531,7 @@ internal fun StudyTubePlayer(fullscreen: Boolean) {
             }
         }
 
-        if (TubePlayer.loading && TubePlayer.error == null) CircularProgressIndicator(color = NEWPIPE_RED, modifier = Modifier.size(76.dp))
+        if (TubePlayer.loading && TubePlayer.error == null) CircularProgressIndicator(color = NEWPIPE_RED, modifier = Modifier.offset(y = -lift).size(76.dp))
 
         AnimatedVisibility(visible = hud != null, enter = fadeIn(), exit = fadeOut()) {
             HudCard(hud)
