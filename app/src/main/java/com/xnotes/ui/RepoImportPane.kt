@@ -168,7 +168,9 @@ internal fun RepoImportPane(
             TabChip("Pull from Web", activeTab == RepoImportTab.WEB, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
                 activeTab = RepoImportTab.WEB
             }
-            TabChip("Study Tube", activeTab == RepoImportTab.STUDY_TUBE, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
+            // Dimmed while no NVIDIA key is set: with no key there is no gate, so it is off.
+            val keyless = com.xnotes.platform.NvidiaAiClient.getApiKey(LocalContext.current).isBlank()
+            TabChip("Study Tube", activeTab == RepoImportTab.STUDY_TUBE, accentColor, onAccentColor, if (keyless) palette.textDim.toComposeColor() else textColor, palette.surface.toComposeColor()) {
                 activeTab = RepoImportTab.STUDY_TUBE
             }
             TabChip(dlLabel, activeTab == RepoImportTab.DOWNLOADS, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {

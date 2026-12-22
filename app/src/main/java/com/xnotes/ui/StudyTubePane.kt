@@ -194,9 +194,13 @@ internal object StudyTube {
         }
     }
 
-    /** Opens [video] if the Study Gate lets it through. */
+    /** Opens [video] if the Study Gate lets it through. No NVIDIA key, no gate — no video. */
     fun watch(context: Context, video: TubeVideo) {
         if (checking) return
+        if (com.xnotes.platform.NvidiaAiClient.getApiKey(context).isBlank()) {
+            status = "Study Tube is off · add your NVIDIA API key to watch lessons"
+            return
+        }
         if (TubePlayer.video?.id == video.id) {
             TubePlayer.minimized = false
             return
@@ -252,6 +256,31 @@ internal fun StudyTubeTab(covered: Boolean) {
     val dimColor = palette.textDim.toComposeColor()
     val cardBg = palette.surface.toComposeColor()
     val borderColor = palette.border.toComposeColor()
+
+    // With no NVIDIA key there is no gate to run, so Study Tube is off: nothing plays and the
+    // search waits until a key is set in the AI chat's model settings.
+    if (com.xnotes.platform.NvidiaAiClient.getApiKey(context).isBlank()) {
+        Column(
+            Modifier.fillMaxSize().padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text("Study Tube is off", color = textColor, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "It plays lessons through your NVIDIA API key, and no key is set.",
+                color = dimColor,
+                fontSize = 12.5.sp,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Add one in the AI chat's model settings to turn Study Tube on.",
+                color = dimColor.copy(alpha = 0.7f),
+                fontSize = 12.5.sp,
+            )
+        }
+        return
+    }
 
     val listing = StudyTube.listings.lastOrNull()
     BackHandler(enabled = StudyTube.listings.size > 1 && !covered) { StudyTube.back() }
