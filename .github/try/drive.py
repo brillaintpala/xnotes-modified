@@ -122,6 +122,7 @@ say('device ' + sh('getprop ro.build.version.sdk').strip() + ' ' + sh('wm size')
 for setting in ('window_animation_scale', 'transition_animation_scale'):
     sh(f'settings put global {setting} 0')
 sh('settings put secure show_ime_with_hard_keyboard 0')
+sh('settings put secure immersive_mode_confirmations confirmed')
 sh('logcat -b all -c')
 say('install: ' + adb('install', '-g', 'apk/Notepad-All-Versions-com.zui.notes.apk', timeout=240).decode(errors='replace').strip()[-200:])
 
