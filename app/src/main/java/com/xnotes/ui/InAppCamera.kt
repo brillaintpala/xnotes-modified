@@ -501,6 +501,18 @@ private class Camera2Capture(
         }
     }
 
+    /** The preview size to draw: nearest the view's shape, at least 720p where one fits. */
+    private fun choosePreviewSize(sizes: List<Size>, viewW: Int, viewH: Int): Size {
+        if (viewW == 0 || viewH == 0) return sizes[0]
+        val viewAspect = viewW.toDouble() / viewH
+        val near = sizes.filter { abs(it.width.toDouble() / it.height - viewAspect) < 0.05 }
+            .ifEmpty { sizes.sortedBy { abs(it.width.toDouble() / it.height - viewAspect) } }
+        val hd = near.filter { (it.width >= 1280 && it.height >= 720) || (it.width >= 720 && it.height >= 1280) }
+        return hd.minByOrNull { it.width.toLong() * it.height }
+            ?: near.minByOrNull { abs(it.width.toLong() * it.height - 1280L * 720) }
+            ?: sizes[0]
+    }
+
     /** Open Camera's preview fit: crop to fill the view from the chosen buffer size. */
     private fun configureTransform(view: TextureView, viewW: Int, viewH: Int) {
         val size = previewSize ?: return

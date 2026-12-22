@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import com.xnotes.platform.DeviceEntry
 import com.xnotes.platform.DeviceFiles
 import com.xnotes.ui.icons.XnotesIcons
+import com.xnotes.ui.theme.LocalPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -155,7 +156,7 @@ internal fun DeviceFilesSheet(pick: DevicePick, onDismiss: () -> Unit) {
                                 current = current.parentFile ?: root
                             }) {
                                 Icon(
-                                    XnotesIcons.back,
+                                    XnotesIcons.prev,
                                     contentDescription = "Up",
                                     tint = dim,
                                     modifier = Modifier.size(16.dp).align(Alignment.Center),
@@ -369,5 +370,5 @@ private fun EntryRow(
 private fun labelOf(root: File, current: File): String {
     val rootLabel = if (root.name == "0" || root.path == "/storage/emulated/0") "Shared storage" else "App storage"
     val rest = current.relativeTo(root).path
-    return if (rest.isEmpty() || rest == ".") rootLabel else "$rootLabel › ${rest.replace('/', ' › ')}"
+    return if (rest.isEmpty() || rest == ".") rootLabel else "$rootLabel › ${rest.replace("/", " › ")}"
 }
