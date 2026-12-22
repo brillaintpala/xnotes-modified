@@ -1,6 +1,7 @@
 package com.xnotes.ui
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -43,6 +44,7 @@ import com.xnotes.platform.ImageClipboard
 import com.xnotes.ui.icons.XnotesIcons
 import com.xnotes.ui.theme.LocalPalette
 import com.xnotes.ui.theme.toComposeColor
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -59,6 +61,8 @@ internal fun AiCropOverlay(
     val palette = LocalPalette.current
     val accent = palette.accent.toComposeColor()
     val onAccent = palette.onAccent.toComposeColor()
+
+    BackHandler { onCancel() }
 
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
     var startPt by remember { mutableStateOf<Offset?>(null) }
@@ -95,13 +99,23 @@ internal fun AiCropOverlay(
                         change.consume()
                         endPt = change.position
                     },
+                    onDragEnd = {
+                        // A stray touch is not a crop: back to the box shown at first.
+                        val from = startPt
+                        val to = endPt
+                        if (from != null && to != null && min(abs(to.x - from.x), abs(to.y - from.y)) < 12.dp.toPx()) {
+                            startPt = null
+                            endPt = null
+                        }
+                    },
                 )
             },
     ) {
         Image(
             bitmap = frame.asImageBitmap(),
             contentDescription = null,
-            contentScale = ContentScale.FillBounds,
+            // As cropCurrentRegion reckons it: whole and in proportion, centred on black.
+            contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize(),
         )
 

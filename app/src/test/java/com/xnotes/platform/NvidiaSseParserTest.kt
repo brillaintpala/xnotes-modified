@@ -93,6 +93,18 @@ class NvidiaSseParserTest {
     }
 
     @Test
+    fun anErrorInsideTheStream_isReportedInsteadOfReadingAsAnEmptyAnswer() {
+        val parser = NvidiaSseParser()
+        assertEquals(
+            listOf(SseEvent.Failed("Worker out of memory")),
+            parser.parseLine("""data: {"error":{"message":"Worker out of memory","code":500}}"""),
+        )
+        assertEquals(listOf(SseEvent.Failed("overloaded")), parser.parseLine("""data: {"error":"overloaded"}"""))
+        // A null error beside an answer is not one.
+        assertEquals(listOf(SseEvent.AnswerDelta("Hi")), parser.parseLine("""data: {"error":null,"choices":[{"delta":{"content":"Hi"}}]}"""))
+    }
+
+    @Test
     fun rateLimitHeaders_caseInsensitiveAndPreservesPreviousWhenMissing() {
         val first = NvidiaSseParser.updateUsageFromHeaders(
             previous = NvidiaApiUsage(),
@@ -147,6 +159,8 @@ class NvidiaSseParserTest {
         assertTrue(NvidiaSseParser.mapHttpError(401, "m", null, null).contains("401"))
         assertTrue(NvidiaSseParser.mapHttpError(403, "m", null, null).contains("403"))
         assertTrue(NvidiaSseParser.mapHttpError(404, "m", null, null).contains("404"))
+        assertTrue(NvidiaSseParser.mapHttpError(402, "m", null, null).contains("credits"))
+        assertTrue(NvidiaSseParser.mapHttpError(410, "m", null, null).contains("retired 'm'"))
         assertTrue(NvidiaSseParser.mapHttpError(408, "m", null, null).contains("408"))
         assertTrue(NvidiaSseParser.mapHttpError(429, "m", "12", null).contains("12s"))
         assertTrue(NvidiaSseParser.mapHttpError(503, "m", null, null).contains("503"))

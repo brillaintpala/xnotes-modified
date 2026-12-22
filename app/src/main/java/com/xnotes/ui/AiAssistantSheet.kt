@@ -6,9 +6,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.speech.RecognizerIntent
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -16,6 +16,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,8 +42,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -65,6 +64,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -75,12 +75,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xnotes.platform.AiChatController
 import com.xnotes.platform.AiChatStore
+import com.xnotes.platform.AiImages
 import com.xnotes.platform.ImageClipboard
 import com.xnotes.platform.NvidiaAiClient
+import com.xnotes.platform.NvidiaModels
 import com.xnotes.platform.WebSearchClient
 import com.xnotes.ui.icons.XnotesIcons
 import com.xnotes.ui.theme.LocalPalette
 import com.xnotes.ui.theme.toComposeColor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -144,8 +147,9 @@ fun AiAssistantSheet(
     var cropTarget by remember { mutableStateOf<Bitmap?>(null) }
 
     // Live auto-updating model lists
-    var textModels by remember { mutableStateOf(NvidiaAiClient.getCachedTextModels(context)) }
-    var visionModels by remember { mutableStateOf(NvidiaAiClient.getCachedVisionModels(context)) }
+    var models by remember { mutableStateOf(NvidiaAiClient.catalogue(context)) }
+    val visionModels = remember(models) { models.filter { it.vision } }
+    val presets = remember(models) { NvidiaModels.presets(models) }
     var selectedTextModel by remember { mutableStateOf(NvidiaAiClient.getModel(context)) }
     var selectedVisionModel by remember { mutableStateOf(NvidiaAiClient.getVisionModel(context)) }
     var selectedImageGenModel by remember { mutableStateOf(NvidiaAiClient.getImageGenModel(context)) }
@@ -156,9 +160,10 @@ fun AiAssistantSheet(
     var searxngTemplateDraft by remember { mutableStateOf(WebSearchClient.getSearxngTemplate(context)) }
     var refreshingModels by remember { mutableStateOf(false) }
     var modelRefreshNote by remember { mutableStateOf<String?>(null) }
+    var modelNotice by remember { mutableStateOf<String?>(null) }
 
-    val supportsVision = remember(selectedTextModel) { NvidiaAiClient.isVisionModel(selectedTextModel) }
-    val supportsReasoning = remember(selectedTextModel) { NvidiaAiClient.supportsReasoning(selectedTextModel) }
+    val supportsVision = remember(selectedTextModel, models) { NvidiaAiClient.isVisionModel(selectedTextModel) }
+    val supportsReasoning = remember(selectedTextModel, models) { NvidiaAiClient.supportsReasoning(selectedTextModel) }
 
     var apiKeyDraft by remember { mutableStateOf(NvidiaAiClient.getApiKey(context)) }
     var showKey by remember { mutableStateOf(false) }
@@ -167,9 +172,11 @@ fun AiAssistantSheet(
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.use { stream -> BitmapFactory.decodeStream(stream) }
-            }.getOrNull()?.let { pendingImage = it }
+            scope.launch {
+                val picture = AiImages.load(context, uri)
+                if (picture != null) pendingImage = picture
+                else Toast.makeText(context, "That image could not be read", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -182,20 +189,25 @@ fun AiAssistantSheet(
         }
     }
 
-    fun doRefreshModels(silent: Boolean = false) {
+    fun refreshModels() {
         if (refreshingModels) return
         refreshingModels = true
-        if (!silent) modelRefreshNote = "Updating models live from NVIDIA..."
+        modelRefreshNote = "Updating models live from NVIDIA..."
         scope.launch {
             try {
-                val (tModels, vModels) = NvidiaAiClient.refreshModels(context)
-                textModels = tModels
-                visionModels = vModels
+                val fresh = NvidiaAiClient.refreshModels(context)
+                models = fresh.models
                 selectedTextModel = NvidiaAiClient.getModel(context)
                 selectedVisionModel = NvidiaAiClient.getVisionModel(context)
-                modelRefreshNote = "Live · ${tModels.size} active models (${vModels.size} vision)"
+                modelNotice = fresh.notice ?: modelNotice
+                modelRefreshNote = "Live · ${fresh.models.size} chat models (${fresh.models.count { it.vision }} vision)"
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                if (!silent) modelRefreshNote = e.message ?: "Could not refresh models"
+                modelRefreshNote = when (e) {
+                    is java.net.UnknownHostException -> "No connection to NVIDIA. Showing the saved list."
+                    else -> e.message ?: "Could not refresh models"
+                }
             } finally {
                 refreshingModels = false
             }
@@ -203,7 +215,7 @@ fun AiAssistantSheet(
     }
 
     LaunchedEffect(Unit) {
-        if (NvidiaAiClient.isModelCacheStale(context)) doRefreshModels(silent = true)
+        if (NvidiaAiClient.isModelCacheStale(context)) refreshModels()
     }
 
     // Track last handled request ID in process-scoped AiChatController so closing & reopening
@@ -222,6 +234,14 @@ fun AiAssistantSheet(
     LaunchedEffect(chatState.messages.size) {
         if (chatState.messages.isNotEmpty()) {
             listState.animateScrollToItem(chatState.messages.lastIndex)
+        }
+    }
+
+    BackHandler {
+        when {
+            editingMsgIdx != null -> editingMsgIdx = null
+            view != AiSheetView.CHAT && NvidiaAiClient.getApiKey(context).isNotEmpty() -> view = AiSheetView.CHAT
+            else -> onDismiss()
         }
     }
 
@@ -247,7 +267,8 @@ fun AiAssistantSheet(
                     .clip(RoundedCornerShape(18.dp))
                     .background(bg)
                     .border(1.dp, borderColor, RoundedCornerShape(18.dp))
-                    .clickable(enabled = false) {}
+                    // A tap on the sheet itself stops here, or it would land on the scrim and close it.
+                    .pointerInput(Unit) { detectTapGestures { } }
                     .padding(14.dp),
             ) {
                 // ChatGPT-style Top Bar
@@ -350,7 +371,7 @@ fun AiAssistantSheet(
                             ) {
                                 Text("Chat Model", color = textColor, fontWeight = FontWeight.Medium, fontSize = 13.sp)
                                 OutlinedButton(
-                                    onClick = { doRefreshModels(silent = false) },
+                                    onClick = { refreshModels() },
                                     enabled = !refreshingModels,
                                     shape = RoundedCornerShape(8.dp),
                                 ) {
@@ -358,15 +379,11 @@ fun AiAssistantSheet(
                                 }
                             }
 
-                            ModelDropdownBox(
-                                selectedModel = selectedTextModel,
-                                models = textModels,
-                                cardBg = cardBg,
-                                textColor = textColor,
-                                mutedColor = mutedColor,
-                                accent = accent,
-                                borderColor = borderColor,
-                                onOpen = { if (NvidiaAiClient.isModelCacheStale(context)) doRefreshModels(silent = true) },
+                            AiModelPicker(
+                                selected = selectedTextModel,
+                                models = models,
+                                status = modelRefreshNote,
+                                onOpen = { if (NvidiaAiClient.isModelCacheStale(context)) refreshModels() },
                                 onSelect = { m ->
                                     selectedTextModel = m
                                     NvidiaAiClient.setModel(context, m)
@@ -374,15 +391,11 @@ fun AiAssistantSheet(
                             )
 
                             Text("Default Vision Model (for Screen Crop)", color = textColor, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                            ModelDropdownBox(
-                                selectedModel = selectedVisionModel,
+                            AiModelPicker(
+                                selected = selectedVisionModel,
                                 models = visionModels,
-                                cardBg = cardBg,
-                                textColor = textColor,
-                                mutedColor = mutedColor,
-                                accent = accent,
-                                borderColor = borderColor,
-                                onOpen = { if (NvidiaAiClient.isModelCacheStale(context)) doRefreshModels(silent = true) },
+                                status = modelRefreshNote,
+                                onOpen = { if (NvidiaAiClient.isModelCacheStale(context)) refreshModels() },
                                 onSelect = { m ->
                                     selectedVisionModel = m
                                     NvidiaAiClient.setVisionModel(context, m)
@@ -390,14 +403,9 @@ fun AiAssistantSheet(
                             )
 
                             Text("Image Generation Model (GenAI)", color = textColor, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                            ModelDropdownBox(
-                                selectedModel = selectedImageGenModel,
+                            AiModelPicker(
+                                selected = selectedImageGenModel,
                                 models = NvidiaAiClient.IMAGE_GEN_MODELS,
-                                cardBg = cardBg,
-                                textColor = textColor,
-                                mutedColor = mutedColor,
-                                accent = accent,
-                                borderColor = borderColor,
                                 onSelect = { m ->
                                     selectedImageGenModel = m
                                     NvidiaAiClient.setImageGenModel(context, m)
@@ -422,6 +430,14 @@ fun AiAssistantSheet(
                                         onClick = {
                                             reasoningMode = mode
                                             NvidiaAiClient.setReasoningMode(context, mode)
+                                            // The rate is what the model is sent, so each choice moves the slider to its end.
+                                            val rate = when {
+                                                mode == "low" && reasoningRate >= 0.5f -> 0.2f
+                                                mode == "high" && reasoningRate < 0.5f -> 0.85f
+                                                else -> reasoningRate
+                                            }
+                                            reasoningRate = rate
+                                            NvidiaAiClient.setReasoningRate(context, rate)
                                         },
                                         enabled = supportsReasoning,
                                         shape = RoundedCornerShape(8.dp),
@@ -457,11 +473,11 @@ fun AiAssistantSheet(
                                 value = reasoningRate,
                                 onValueChange = { v ->
                                     reasoningRate = v
-                                    NvidiaAiClient.setReasoningRate(context, v)
-                                    if (reasoningMode == "off" && v > 0f) {
-                                        reasoningMode = "high"
-                                        NvidiaAiClient.setReasoningMode(context, "high")
-                                    }
+                                    if (reasoningMode != "off" || v > 0f) reasoningMode = if (v < 0.5f) "low" else "high"
+                                },
+                                onValueChangeFinished = {
+                                    NvidiaAiClient.setReasoningRate(context, reasoningRate)
+                                    NvidiaAiClient.setReasoningMode(context, reasoningMode)
                                 },
                                 valueRange = 0f..1f,
                                 colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
@@ -469,6 +485,12 @@ fun AiAssistantSheet(
 
                             // Web Search Settings (Tavily first -> SearXNG fallback)
                             Text("Web Search (Tavily → SearXNG fallback)", color = textColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = "Both are optional. With neither set, searches use Tavily's free access without a key, which allows only a few at a time.",
+                                color = mutedColor,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                            )
                             OutlinedTextField(
                                 value = tavilyKeyDraft,
                                 onValueChange = { tavilyKeyDraft = it },
@@ -512,7 +534,7 @@ fun AiAssistantSheet(
                                     WebSearchClient.setTavilyKey(context, tavilyKeyDraft)
                                     WebSearchClient.setSearxngTemplate(context, searxngTemplateDraft)
                                     Toast.makeText(context, "NVIDIA AI & Search settings saved", Toast.LENGTH_SHORT).show()
-                                    doRefreshModels(silent = true)
+                                    refreshModels()
                                     view = AiSheetView.CHAT
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = accent),
@@ -564,22 +586,33 @@ fun AiAssistantSheet(
 
                     AiSheetView.CHAT -> {
                         // Model selector pill + compact API Usage & Rate-Limit Monitor toggle
-                        ModelDropdownBox(
-                            selectedModel = selectedTextModel,
-                            models = textModels,
-                            cardBg = cardBg,
-                            textColor = textColor,
-                            mutedColor = mutedColor,
-                            accent = accent,
-                            borderColor = borderColor,
+                        AiModelPicker(
+                            selected = selectedTextModel,
+                            models = models,
                             compact = true,
-                            onOpen = { if (NvidiaAiClient.isModelCacheStale(context)) doRefreshModels(silent = true) },
+                            status = modelRefreshNote,
+                            onOpen = { if (NvidiaAiClient.isModelCacheStale(context)) refreshModels() },
                             onSelect = { m ->
                                 selectedTextModel = m
                                 NvidiaAiClient.setModel(context, m)
                             },
                         )
                         Spacer(Modifier.height(6.dp))
+                        modelNotice?.let { notice ->
+                            Text(
+                                text = notice,
+                                color = mutedColor,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(accent.copy(alpha = 0.10f))
+                                    .clickable { modelNotice = null }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                            Spacer(Modifier.height(6.dp))
+                        }
 
                         // Compact Context, Usage & Controls Viewer (inspired by brilliantpala.base44.app)
                         val estContextTokens = remember(chatState.messages) {
@@ -651,7 +684,7 @@ fun AiAssistantSheet(
                                 }
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "Messages: ${chatState.messages.size} · Search: ${chatState.lastSearchProvider ?: (if (WebSearchClient.isConfigured(context)) "Ready" else "Not configured")} · Reasoning: ${if (reasoningMode == "off") "OFF" else "${(reasoningRate * 100).toInt()}%"}",
+                                    text = "Messages: ${chatState.messages.size} · Search: ${chatState.lastSearchProvider ?: WebSearchClient.providerLabel(context)} · Reasoning: ${if (reasoningMode == "off") "OFF" else "${(reasoningRate * 100).toInt()}%"}",
                                     color = mutedColor,
                                     fontSize = 10.5.sp,
                                 )
@@ -726,12 +759,6 @@ fun AiAssistantSheet(
                                             lineHeight = 17.sp,
                                         )
                                         Spacer(Modifier.height(4.dp))
-                                        val presets = listOf(
-                                            Triple("Fast", "meta/llama-3.3-70b-instruct", "Llama 3.3 70B — crisp everyday answers"),
-                                            Triple("Nemotron", "nvidia/nemotron-3-ultra-550b-a55b", "NVIDIA Nemotron 3 Ultra — deep reasoning"),
-                                            Triple("DeepSeek R1", "deepseek-ai/deepseek-r1", "Step-by-step math, physics & logic"),
-                                            Triple("Vision", "meta/llama-4-maverick-17b-128e-instruct", "Solve cropped photos & handwritten diagrams"),
-                                        )
                                         presets.forEach { (name, modelId, desc) ->
                                             val isSelected = selectedTextModel == modelId
                                             Row(
@@ -1043,6 +1070,12 @@ fun AiAssistantSheet(
                                 }
                             }
 
+                            chatState.searchNote?.takeIf { !chatState.isResponding }?.let { note ->
+                                item {
+                                    Text(note, color = mutedColor, fontSize = 11.sp, lineHeight = 15.sp, modifier = Modifier.padding(horizontal = 2.dp))
+                                }
+                            }
+
                             chatState.errorText?.let { err ->
                                 item {
                                     Text(
@@ -1186,12 +1219,14 @@ fun AiAssistantSheet(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable(enabled = supportsVision) {
-                                            val bmp = ImageClipboard.paste(context)
-                                            if (bmp != null) {
-                                                pendingImage = bmp
-                                                Toast.makeText(context, "Image pasted to prompt", Toast.LENGTH_SHORT).show()
-                                            } else {
-                                                Toast.makeText(context, "No image in clipboard", Toast.LENGTH_SHORT).show()
+                                            scope.launch {
+                                                val bmp = ImageClipboard.paste(context)
+                                                if (bmp != null) {
+                                                    pendingImage = bmp
+                                                    Toast.makeText(context, "Image pasted to prompt", Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    Toast.makeText(context, "No image in clipboard", Toast.LENGTH_SHORT).show()
+                                                }
                                             }
                                         }
                                         .padding(horizontal = 6.dp, vertical = 4.dp),
@@ -1371,104 +1406,6 @@ private fun DeepSeekThinkingBox(
                 lineHeight = 16.sp,
                 modifier = Modifier.padding(top = 6.dp),
             )
-        }
-    }
-}
-
-@Composable
-private fun ModelDropdownBox(
-    selectedModel: String,
-    models: List<String>,
-    cardBg: Color,
-    textColor: Color,
-    mutedColor: Color,
-    accent: Color,
-    borderColor: Color,
-    compact: Boolean = false,
-    onOpen: () -> Unit = {},
-    onSelect: (String) -> Unit,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val selectedIsVision = NvidiaAiClient.isVisionModel(selectedModel)
-
-    Box(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(cardBg)
-                .border(1.dp, if (expanded) accent else borderColor, RoundedCornerShape(12.dp))
-                .clickable {
-                    onOpen()
-                    expanded = true
-                }
-                .padding(horizontal = 12.dp, vertical = if (compact) 8.dp else 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = selectedModel,
-                color = textColor,
-                fontSize = if (compact) 12.sp else 13.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (selectedIsVision) {
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "Vision",
-                    color = accent,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(accent.copy(alpha = 0.14f))
-                        .padding(horizontal = 5.dp, vertical = 2.dp),
-                )
-            }
-            Spacer(Modifier.width(6.dp))
-            Icon(XnotesIcons.chevronDown, contentDescription = "Select model", tint = mutedColor, modifier = Modifier.size(16.dp))
-        }
-
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            modifier = Modifier.heightIn(max = 340.dp).background(cardBg),
-        ) {
-            models.forEach { modelId ->
-                val isSelected = modelId == selectedModel
-                val isVision = NvidiaAiClient.isVisionModel(modelId)
-                DropdownMenuItem(
-                    text = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = modelId,
-                                color = if (isSelected) accent else textColor,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                fontSize = 12.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (isVision) {
-                                Text("Vision", color = accent, fontSize = 10.sp, fontWeight = FontWeight.Medium)
-                            }
-                            if (isSelected) {
-                                Icon(XnotesIcons.check, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
-                            }
-                        }
-                    },
-                    onClick = {
-                        expanded = false
-                        onSelect(modelId)
-                    },
-                )
-            }
         }
     }
 }

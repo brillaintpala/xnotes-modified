@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xnotes.ui.icons.XnotesIcons
 
+@Immutable
 internal sealed class RichBlock {
     data class Heading(val level: Int, val text: String) : RichBlock()
     data class MathBlock(val latex: String, val isComplete: Boolean = true) : RichBlock()
@@ -45,7 +47,8 @@ internal sealed class RichBlock {
 
 /**
  * Renders AI responses with proper Math equations, Markdown Tables, Code blocks,
- * Headings, Lists, Bold/Italic, and Inline Math.
+ * Headings, Lists, Bold/Italic, and Inline Math. Each block is drawn on its own, so an answer
+ * streaming in redraws only the block it is adding to.
  */
 @Composable
 fun AiRichMessage(
@@ -59,175 +62,190 @@ fun AiRichMessage(
 ) {
     val blocks = remember(raw) { parseRichBlocks(raw) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        blocks.forEach { block ->
-            when (block) {
-                is RichBlock.Heading -> {
-                    Text(
-                        text = formatInline(block.text, accent),
-                        color = textColor,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = when (block.level) {
-                            1 -> 16.sp
-                            2 -> 15.sp
-                            else -> 14.sp
-                        },
-                        lineHeight = 21.sp,
+        blocks.forEach { block -> RichBlockView(block, textColor, mutedColor, accent, borderColor, isStreaming, onCopyCode) }
+    }
+}
+
+/** [formatInline], worked out again only when [text] changes. */
+@Composable
+private fun inline(text: String, accent: Color): AnnotatedString = remember(text, accent) { formatInline(text, accent) }
+
+@Composable
+private fun RichBlockView(
+    block: RichBlock,
+    textColor: Color,
+    mutedColor: Color,
+    accent: Color,
+    borderColor: Color,
+    isStreaming: Boolean,
+    onCopyCode: (String) -> Unit,
+) {
+    when (block) {
+        is RichBlock.Heading -> {
+            Text(
+                text = inline(block.text, accent),
+                color = textColor,
+                fontWeight = FontWeight.Bold,
+                fontSize = when (block.level) {
+                    1 -> 16.sp
+                    2 -> 15.sp
+                    else -> 14.sp
+                },
+                lineHeight = 21.sp,
+            )
+        }
+
+        is RichBlock.MathBlock -> {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(accent.copy(alpha = 0.06f))
+                    .border(1.dp, accent.copy(alpha = 0.24f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                if (block.isComplete && !isStreaming) {
+                    KaTeXMathView(
+                        latex = block.latex,
+                        textColor = textColor,
                     )
-                }
-
-                is RichBlock.MathBlock -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(accent.copy(alpha = 0.06f))
-                            .border(1.dp, accent.copy(alpha = 0.24f), RoundedCornerShape(8.dp))
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    ) {
-                        if (block.isComplete && !isStreaming) {
-                            KaTeXMathView(
-                                latex = block.latex,
-                                textColor = textColor,
-                            )
-                        } else {
-                            Text(
-                                text = if (block.isComplete) latexToUnicode(block.latex) else "Formatting equation...",
-                                color = if (block.isComplete) textColor else mutedColor,
-                                fontFamily = if (block.isComplete) FontFamily.Serif else FontFamily.Default,
-                                fontSize = if (block.isComplete) 14.sp else 12.sp,
-                                fontStyle = if (block.isComplete) FontStyle.Normal else FontStyle.Italic,
-                            )
-                        }
-                    }
-                }
-
-                is RichBlock.CodeBlock -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.Black.copy(alpha = 0.12f))
-                            .border(1.dp, borderColor, RoundedCornerShape(8.dp)),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = block.lang.ifBlank { "code" },
-                                color = mutedColor,
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
-                            )
-                            Icon(
-                                XnotesIcons.copy,
-                                contentDescription = "Copy code",
-                                tint = mutedColor,
-                                modifier = Modifier
-                                    .size(14.dp)
-                                    .clickable { onCopyCode(block.code) },
-                            )
-                        }
-                        Text(
-                            text = block.code,
-                            color = textColor,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                        )
-                    }
-                }
-
-                is RichBlock.TableBlock -> {
-                    val colCount = maxOf(block.headers.size, block.rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
-                    val colWidths = remember(block) {
-                        List(colCount) { c ->
-                            val headerLen = block.headers.getOrElse(c) { "" }.length
-                            val maxRowLen = block.rows.maxOfOrNull { it.getOrElse(c) { "" }.length } ?: 0
-                            val chars = maxOf(headerLen, maxRowLen)
-                            (chars * 7 + 28).coerceIn(88, 210).dp
-                        }
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .clip(RoundedCornerShape(8.dp))
-                            .border(1.dp, borderColor, RoundedCornerShape(8.dp)),
-                    ) {
-                        // Header row
-                        Row(
-                            modifier = Modifier
-                                .background(accent.copy(alpha = 0.14f))
-                                .height(IntrinsicSize.Min),
-                        ) {
-                            for (c in 0 until colCount) {
-                                Text(
-                                    text = formatInline(block.headers.getOrElse(c) { "" }, accent),
-                                    color = textColor,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 17.sp,
-                                    modifier = Modifier
-                                        .width(colWidths[c])
-                                        .padding(horizontal = 9.dp, vertical = 7.dp),
-                                )
-                            }
-                        }
-                        // Data rows
-                        block.rows.forEachIndexed { idx, row ->
-                            Spacer(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(0.5.dp)
-                                    .background(borderColor.copy(alpha = 0.6f)),
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .background(if (idx % 2 == 1) borderColor.copy(alpha = 0.12f) else Color.Transparent)
-                                    .height(IntrinsicSize.Min),
-                            ) {
-                                for (c in 0 until colCount) {
-                                    Text(
-                                        text = formatInline(row.getOrElse(c) { "" }, accent),
-                                        color = textColor,
-                                        fontSize = 12.5.sp,
-                                        lineHeight = 18.sp,
-                                        modifier = Modifier
-                                            .width(colWidths[c])
-                                            .padding(horizontal = 9.dp, vertical = 6.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                is RichBlock.Divider -> {
-                    Spacer(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.dp)
-                            .background(borderColor),
-                    )
-                }
-
-                is RichBlock.Paragraph -> {
+                } else {
                     Text(
-                        text = formatInline(block.text, accent),
-                        color = textColor,
-                        fontSize = 13.5.sp,
-                        lineHeight = 20.sp,
+                        text = if (block.isComplete) latexToUnicode(block.latex) else "Formatting equation...",
+                        color = if (block.isComplete) textColor else mutedColor,
+                        fontFamily = if (block.isComplete) FontFamily.Serif else FontFamily.Default,
+                        fontSize = if (block.isComplete) 14.sp else 12.sp,
+                        fontStyle = if (block.isComplete) FontStyle.Normal else FontStyle.Italic,
                     )
                 }
             }
+        }
+
+        is RichBlock.CodeBlock -> {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.12f))
+                    .border(1.dp, borderColor, RoundedCornerShape(8.dp)),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = block.lang.ifBlank { "code" },
+                        color = mutedColor,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                    Icon(
+                        XnotesIcons.copy,
+                        contentDescription = "Copy code",
+                        tint = mutedColor,
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clickable { onCopyCode(block.code) },
+                    )
+                }
+                Text(
+                    text = block.code,
+                    color = textColor,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                )
+            }
+        }
+
+        is RichBlock.TableBlock -> {
+            val colCount = maxOf(block.headers.size, block.rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
+            val colWidths = remember(block) {
+                List(colCount) { c ->
+                    val headerLen = block.headers.getOrElse(c) { "" }.length
+                    val maxRowLen = block.rows.maxOfOrNull { it.getOrElse(c) { "" }.length } ?: 0
+                    val chars = maxOf(headerLen, maxRowLen)
+                    (chars * 7 + 28).coerceIn(88, 210).dp
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .clip(RoundedCornerShape(8.dp))
+                    .border(1.dp, borderColor, RoundedCornerShape(8.dp)),
+            ) {
+                // Header row
+                Row(
+                    modifier = Modifier
+                        .background(accent.copy(alpha = 0.14f))
+                        .height(IntrinsicSize.Min),
+                ) {
+                    for (c in 0 until colCount) {
+                        Text(
+                            text = inline(block.headers.getOrElse(c) { "" }, accent),
+                            color = textColor,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.sp,
+                            modifier = Modifier
+                                .width(colWidths[c])
+                                .padding(horizontal = 9.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+                // Data rows
+                block.rows.forEachIndexed { idx, row ->
+                    Spacer(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(0.5.dp)
+                            .background(borderColor.copy(alpha = 0.6f)),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .background(if (idx % 2 == 1) borderColor.copy(alpha = 0.12f) else Color.Transparent)
+                            .height(IntrinsicSize.Min),
+                    ) {
+                        for (c in 0 until colCount) {
+                            Text(
+                                text = inline(row.getOrElse(c) { "" }, accent),
+                                color = textColor,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                                modifier = Modifier
+                                    .width(colWidths[c])
+                                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        is RichBlock.Divider -> {
+            Spacer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(borderColor),
+            )
+        }
+
+        is RichBlock.Paragraph -> {
+            Text(
+                text = inline(block.text, accent),
+                color = textColor,
+                fontSize = 13.5.sp,
+                lineHeight = 20.sp,
+            )
         }
     }
 }
@@ -252,14 +270,10 @@ internal fun parseRichBlocks(raw: String): List<RichBlock> {
         if (trimmed.startsWith("```")) {
             flushPara()
             val lang = trimmed.removePrefix("```").trim()
-            val code = StringBuilder()
-            i++
-            while (i < lines.size && !lines[i].trim().startsWith("```")) {
-                if (code.isNotEmpty()) code.append('\n')
-                code.append(lines[i])
-                i++
-            }
-            out.add(RichBlock.CodeBlock(lang, code.toString()))
+            val from = i + 1
+            i = from
+            while (i < lines.size && !lines[i].trim().startsWith("```")) i++
+            out.add(RichBlock.CodeBlock(lang, lines.subList(from, i).joinToString("\n")))
             i++
             continue
         }
@@ -270,8 +284,10 @@ internal fun parseRichBlocks(raw: String): List<RichBlock> {
             val closeTok = if (trimmed.startsWith("$$")) "$$" else "\\]"
             val openTok = if (trimmed.startsWith("$$")) "$$" else "\\["
             val rest = trimmed.removePrefix(openTok)
-            if (rest.endsWith(closeTok) && rest.length >= closeTok.length) {
-                out.add(RichBlock.MathBlock(rest.removeSuffix(closeTok).trim()))
+            val sameLine = rest.indexOf(closeTok)
+            if (sameLine >= 0) {
+                out.add(RichBlock.MathBlock(rest.substring(0, sameLine).trim()))
+                para.append(rest.substring(sameLine + closeTok.length).trim())
                 i++
                 continue
             }
@@ -281,17 +297,15 @@ internal fun parseRichBlocks(raw: String): List<RichBlock> {
             while (i < lines.size) {
                 val cur = lines[i]
                 val idx = cur.indexOf(closeTok)
+                if (math.isNotEmpty()) math.append('\n')
+                i++
                 if (idx >= 0) {
-                    if (math.isNotEmpty()) math.append('\n')
                     math.append(cur.substring(0, idx))
+                    para.append(cur.substring(idx + closeTok.length).trim())
                     closed = true
-                    i++
                     break
-                } else {
-                    if (math.isNotEmpty()) math.append('\n')
-                    math.append(cur)
-                    i++
                 }
+                math.append(cur)
             }
             out.add(RichBlock.MathBlock(math.toString().trim(), isComplete = closed))
             continue
@@ -320,9 +334,9 @@ internal fun parseRichBlocks(raw: String): List<RichBlock> {
         }
 
         // Heading
-        if (trimmed.startsWith("### ") || trimmed.startsWith("## ") || trimmed.startsWith("# ")) {
+        val level = trimmed.takeWhile { it == '#' }.length
+        if (level in 1..6 && trimmed.getOrNull(level) == ' ') {
             flushPara()
-            val level = trimmed.takeWhile { it == '#' }.length
             out.add(RichBlock.Heading(level, trimmed.drop(level).trim()))
             i++
             continue
@@ -393,7 +407,7 @@ private fun splitTableRow(line: String): List<String> {
     return cells
 }
 
-private fun formatInline(text: String, accent: Color): AnnotatedString = buildAnnotatedString {
+internal fun formatInline(text: String, accent: Color): AnnotatedString = buildAnnotatedString {
     // Convert inline \( ... \) to $ ... $ first
     val normalized = text
         .replace("\\(", "$")
@@ -412,6 +426,25 @@ private fun formatInline(text: String, accent: Color): AnnotatedString = buildAn
                 continue
             }
         }
+        // Italic *...*, which opens on a word and closes on one, so 3 * 4 * 5 stays as it is
+        if (normalized[i] == '*' && normalized.getOrNull(i + 1)?.isWhitespace() == false && normalized.getOrNull(i - 1)?.isLetterOrDigit() != true) {
+            val end = normalized.indexOf('*', i + 1)
+            if (end > i + 1 && !normalized[end - 1].isWhitespace() && normalized.getOrNull(end + 1)?.isLetterOrDigit() != true && '\n' !in normalized.substring(i, end)) {
+                pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                append(formatInline(normalized.substring(i + 1, end), accent))
+                pop()
+                i = end + 1
+                continue
+            }
+        }
+        // A list item's mark
+        if ((normalized[i] == '-' || normalized[i] == '*') && normalized.getOrNull(i + 1) == ' ' &&
+            normalized.substring(normalized.lastIndexOf('\n', i - 1).coerceAtLeast(-1) + 1, i).isBlank()
+        ) {
+            append("• ")
+            i += 2
+            continue
+        }
         // Inline code `...`
         if (normalized[i] == '`') {
             val end = normalized.indexOf('`', i + 1)
@@ -426,7 +459,8 @@ private fun formatInline(text: String, accent: Color): AnnotatedString = buildAn
         // Inline math $...$
         if (normalized[i] == '$') {
             val end = normalized.indexOf('$', i + 1)
-            if (end > i + 1) {
+            // Maths does not open or close on a space, and prices do: "$5 and $10".
+            if (end > i + 1 && !(normalized[end - 1].isWhitespace() && normalized[i + 1].isDigit())) {
                 pushStyle(SpanStyle(fontFamily = FontFamily.Serif, fontStyle = FontStyle.Italic, color = accent))
                 append(latexToUnicode(normalized.substring(i + 1, end)))
                 pop()
@@ -439,113 +473,101 @@ private fun formatInline(text: String, accent: Color): AnnotatedString = buildAn
     }
 }
 
+/** A command that is a function's name stands for the name. */
+private val LATEX_NAMES = setOf(
+    "ln", "log", "sin", "cos", "tan", "cot", "sec", "csc", "sinh", "cosh", "tanh", "arcsin", "arccos", "arctan",
+    "exp", "lim", "max", "min", "sup", "inf", "det", "dim", "gcd", "arg", "deg", "mod",
+)
+
+private val LATEX_SYMBOLS = mapOf(
+    "alpha" to "α", "beta" to "β", "gamma" to "γ", "delta" to "δ", "epsilon" to "ε", "varepsilon" to "ε",
+    "zeta" to "ζ", "eta" to "η", "theta" to "θ", "vartheta" to "θ", "iota" to "ι", "kappa" to "κ", "lambda" to "λ",
+    "mu" to "μ", "nu" to "ν", "xi" to "ξ", "pi" to "π", "rho" to "ρ", "sigma" to "σ", "tau" to "τ", "upsilon" to "υ",
+    "phi" to "φ", "varphi" to "φ", "chi" to "χ", "psi" to "ψ", "omega" to "ω",
+    "Gamma" to "Γ", "Delta" to "Δ", "Theta" to "Θ", "Lambda" to "Λ", "Xi" to "Ξ", "Pi" to "Π", "Sigma" to "Σ",
+    "Phi" to "Φ", "Psi" to "Ψ", "Omega" to "Ω",
+    "times" to "×", "cdot" to "·", "div" to "÷", "pm" to "±", "mp" to "∓", "ast" to "∗", "star" to "⋆", "circ" to "∘",
+    "cdots" to "⋯", "ldots" to "…", "dots" to "…", "vdots" to "⋮", "ddots" to "⋱",
+    "leq" to "≤", "le" to "≤", "geq" to "≥", "ge" to "≥", "neq" to "≠", "ne" to "≠", "ll" to "≪", "gg" to "≫",
+    "approx" to "≈", "equiv" to "≡", "sim" to "∼", "simeq" to "≃", "cong" to "≅", "propto" to "∝",
+    "infty" to "∞", "partial" to "∂", "nabla" to "∇", "hbar" to "ℏ", "ell" to "ℓ", "angle" to "∠", "perp" to "⊥", "parallel" to "∥",
+    "int" to "∫", "iint" to "∬", "oint" to "∮", "sum" to "∑", "prod" to "∏", "sqrt" to "√",
+    "rightarrow" to "→", "to" to "→", "longrightarrow" to "→", "leftarrow" to "←", "leftrightarrow" to "↔", "mapsto" to "↦",
+    "Rightarrow" to "⇒", "implies" to "⇒", "Leftarrow" to "⇐", "Leftrightarrow" to "⇔", "iff" to "⇔", "rightleftharpoons" to "⇌",
+    "uparrow" to "↑", "downarrow" to "↓",
+    "in" to "∈", "notin" to "∉", "subset" to "⊂", "subseteq" to "⊆", "supset" to "⊃", "supseteq" to "⊇",
+    "cup" to "∪", "cap" to "∩", "emptyset" to "∅", "varnothing" to "∅", "forall" to "∀", "exists" to "∃", "neg" to "¬",
+    "land" to "∧", "lor" to "∨", "therefore" to "∴", "because" to "∵", "degree" to "°", "prime" to "′",
+    "langle" to "⟨", "rangle" to "⟩", "lfloor" to "⌊", "rfloor" to "⌋", "lceil" to "⌈", "rceil" to "⌉", "mid" to "|", "vert" to "|",
+    "quad" to "  ", "qquad" to "    ", "displaystyle" to "", "textstyle" to "", "scriptstyle" to "", "limits" to "", "nolimits" to "",
+)
+
+private val LATEX_COMMAND = Regex("""\\([a-zA-Z]+)""")
+private val LATEX_FENCE = Regex("""\\(?:left|right|big|Big|bigg|Bigg)[lrm]?(?![a-zA-Z])\s*(\.)?""")
+private val LATEX_ENVIRONMENT = Regex("""\\(?:begin|end)\{(?:aligned|align\*?|gathered|gather\*?|equation\*?|split)\}""")
+private val LATEX_NEWLINE = Regex("""\\\\(?:\[[^\]]*\])?""")
+private val LATEX_SPACE = Regex("""\\[,;: ]""")
+private val LATEX_FRACTION = Regex("""\\[dt]?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}""")
+private val LATEX_ROOT = Regex("""\\sqrt\s*\{([^{}]+)\}""")
+private val LATEX_NTH_ROOT = Regex("""\\sqrt\s*\[([^\]]+)\]\s*\{([^{}]+)\}""")
+private val LATEX_FONT = Regex("""\\(?:text|textbf|textit|mathrm|mathbf|mathit|mathsf|mathbb|mathcal|operatorname|vec|hat|bar|overline|boldsymbol)\s*\{([^{}]*)\}""")
+private val LATEX_DEGREES = Regex("""\^\{?\s*\\circ\s*\}?""")
+private val SUPERSCRIPT_GROUP = Regex("""\^\{\s*([0-9+\-ni\s]+)\s*\}""")
+private val SUPERSCRIPT = Regex("""\^([0-9n])""")
+private val SUBSCRIPT_GROUP = Regex("""_\{\s*([0-9+\-\s]+)\s*\}""")
+private val SUBSCRIPT = Regex("""_([0-9])""")
+private val WIDE_GAP = Regex(" {3,}")
+
+private const val SUPERSCRIPT_FROM = "0123456789+-ni"
+private const val SUPERSCRIPT_TO = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿⁱ"
+private const val SUBSCRIPT_FROM = "0123456789+-"
+private const val SUBSCRIPT_TO = "₀₁₂₃₄₅₆₇₈₉₊₋"
+
+private fun raised(s: String): String = s.map { c -> SUPERSCRIPT_FROM.indexOf(c).let { if (it < 0) c else SUPERSCRIPT_TO[it] } }.joinToString("")
+
+private fun lowered(s: String): String = s.map { c -> SUBSCRIPT_FROM.indexOf(c).let { if (it < 0) c else SUBSCRIPT_TO[it] } }.joinToString("")
+
+/** The text inside the braces of [command], with the command itself gone. */
+private fun unwrapped(src: String, command: String): String {
+    val idx = src.indexOf("$command{")
+    if (idx < 0) return src
+    val open = idx + command.length
+    var depth = 0
+    for (k in open until src.length) {
+        if (src[k] == '{') depth++
+        else if (src[k] == '}' && --depth == 0) return src.substring(0, idx) + src.substring(open + 1, k) + src.substring(k + 1)
+    }
+    return src
+}
+
 /** Converts common LaTeX math expressions into clean readable Unicode math notation. */
 fun latexToUnicode(src: String): String {
     var s = src.trim()
+    repeat(3) { s = unwrapped(s, "\\boxed") }
 
-    // Unwrap \boxed{...} and strip display/style directives
-    repeat(3) {
-        val idx = s.indexOf("\\boxed{")
-        if (idx >= 0) {
-            var depth = 0
-            var end = -1
-            for (k in (idx + 6) until s.length) {
-                if (s[k] == '{') depth++
-                else if (s[k] == '}') {
-                    depth--
-                    if (depth == 0) {
-                        end = k
-                        break
-                    }
-                }
-            }
-            if (end > idx + 6) {
-                s = s.substring(0, idx) + s.substring(idx + 7, end) + s.substring(end + 1)
-            }
-        }
+    s = s.replace("\\begin{cases}", "\n{\n  ").replace("\\end{cases}", "\n}")
+    s = LATEX_ENVIRONMENT.replace(s, "")
+    s = LATEX_NEWLINE.replace(s, "\n  ")
+    s = s.replace("&", "   ").replace("\\!", "")
+    s = LATEX_SPACE.replace(s, " ")
+    s = LATEX_FENCE.replace(s, "") // sizes a bracket; "\left." stands for a bracket left out
+
+    // Innermost first, so a pass at a time works outwards through what is nested
+    repeat(4) {
+        s = LATEX_FONT.replace(s) { it.groupValues[1] }
+        s = LATEX_ROOT.replace(s) { "√(${it.groupValues[1].trim()})" }
+        s = LATEX_NTH_ROOT.replace(s) { "${raised(it.groupValues[1].trim())}√(${it.groupValues[2].trim()})" }
+        s = LATEX_FRACTION.replace(s) { "(${it.groupValues[1].trim()}) / (${it.groupValues[2].trim()})" }
+        s = SUPERSCRIPT_GROUP.replace(s) { raised(it.groupValues[1].trim()) }
+        s = SUBSCRIPT_GROUP.replace(s) { lowered(it.groupValues[1].trim()) }
     }
-    s = s.replace("\\displaystyle", "")
-        .replace("\\textstyle", "")
-        .replace("\\scriptstyle", "")
-        .replace("\\begin{cases}", "\n{\n  ")
-        .replace("\\end{cases}", "\n}")
-        .replace("\\begin{aligned}", "")
-        .replace("\\end{aligned}", "")
-        .replace("\\begin{align*}", "")
-        .replace("\\end{align*}", "")
-        .replace("\\begin{align}", "")
-        .replace("\\end{align}", "")
-
-    // Line breaks \\[6pt] or \\ -> newline
-    s = Regex("""\\\\(?:\[[^\]]*\])?""").replace(s, "\n  ")
-    // Alignment ampersands & -> spacing
-    s = s.replace("&", "   ")
-
-    // Spacing commands
-    s = s.replace("\\,", " ")
-        .replace("\\;", " ")
-        .replace("\\:", " ")
-        .replace("\\!", "")
-        .replace("\\quad", "  ")
-        .replace("\\qquad", "    ")
-
-    // Fractions: \frac{a}{b} or \dfrac{a}{b} -> (a)/(b)
-    val fracRegex = Regex("""\\[dt]?frac\{([^{}]+)\}\{([^{}]+)\}""")
-    repeat(3) {
-        s = fracRegex.replace(s) { m -> "(${m.groupValues[1].trim()}) / (${m.groupValues[2].trim()})" }
+    s = LATEX_DEGREES.replace(s, "°")
+    s = LATEX_COMMAND.replace(s) { m ->
+        val name = m.groupValues[1]
+        LATEX_SYMBOLS[name] ?: if (name in LATEX_NAMES) name else m.value
     }
-    // Square root: \sqrt{x} -> √(x)
-    s = Regex("""\\sqrt\{([^{}]+)\}""").replace(s) { m -> "√(${m.groupValues[1].trim()})" }
-    // Text/font wrappers
-    s = Regex("""\\(?:text|mathrm|mathbf|mathit|operatorname)\{([^{}]+)\}""").replace(s) { m -> m.groupValues[1] }
-
-    val replacements = listOf(
-        "\\left" to "", "\\right" to "",
-        "\\ln" to "ln", "\\log" to "log", "\\sin" to "sin", "\\cos" to "cos",
-        "\\tan" to "tan", "\\cot" to "cot", "\\sec" to "sec", "\\csc" to "csc",
-        "\\exp" to "exp", "\\lim" to "lim", "\\max" to "max", "\\min" to "min",
-        "\\alpha" to "α", "\\beta" to "β", "\\gamma" to "γ", "\\delta" to "δ",
-        "\\epsilon" to "ε", "\\varepsilon" to "ε", "\\zeta" to "ζ", "\\eta" to "η",
-        "\\theta" to "θ", "\\lambda" to "λ", "\\mu" to "μ", "\\nu" to "ν",
-        "\\xi" to "ξ", "\\pi" to "π", "\\rho" to "ρ", "\\sigma" to "σ",
-        "\\tau" to "τ", "\\phi" to "φ", "\\varphi" to "φ", "\\chi" to "χ",
-        "\\psi" to "ψ", "\\omega" to "ω",
-        "\\Gamma" to "Γ", "\\Delta" to "Δ", "\\Theta" to "Θ", "\\Lambda" to "Λ",
-        "\\Pi" to "Π", "\\Sigma" to "Σ", "\\Phi" to "Φ", "\\Psi" to "Ψ", "\\Omega" to "Ω",
-        "\\times" to "×", "\\cdot" to "·", "\\div" to "÷", "\\pm" to "±", "\\mp" to "∓",
-        "\\leq" to "≤", "\\le" to "≤", "\\geq" to "≥", "\\ge" to "≥",
-        "\\neq" to "≠", "\\ne" to "≠", "\\approx" to "≈", "\\equiv" to "≡", "\\propto" to "∝",
-        "\\infty" to "∞", "\\partial" to "∂", "\\nabla" to "∇",
-        "\\int" to "∫", "\\sum" to "∑", "\\prod" to "∏", "\\sqrt" to "√",
-        "\\rightarrow" to "→", "\\to" to "→", "\\leftarrow" to "←", "\\leftrightarrow" to "↔",
-        "\\Rightarrow" to "⇒", "\\Leftarrow" to "⇐", "\\Leftrightarrow" to "⇔",
-        "\\in" to "∈", "\\notin" to "∉", "\\subset" to "⊂", "\\subseteq" to "⊆",
-        "\\cup" to "∪", "\\cap" to "∩", "\\forall" to "∀", "\\exists" to "∃",
-        "\\therefore" to "∴", "\\because" to "∵", "\\degree" to "°", "^\\circ" to "°",
-    )
-    for ((k, v) in replacements) {
-        s = s.replace(k, v)
-    }
-
-    // Superscripts & subscripts (trim spaces inside braces like ^{ n+1 })
-    val supMap = mapOf(
-        '0' to '⁰', '1' to '¹', '2' to '²', '3' to '³', '4' to '⁴',
-        '5' to '⁵', '6' to '⁶', '7' to '⁷', '8' to '⁸', '9' to '⁹',
-        '+' to '⁺', '-' to '⁻', 'n' to 'ⁿ', 'i' to 'ⁱ', ' ' to ' ',
-    )
-    val subMap = mapOf(
-        '0' to '₀', '1' to '₁', '2' to '₂', '3' to '₃', '4' to '₄',
-        '5' to '₅', '6' to '₆', '7' to '₇', '8' to '₈', '9' to '₉',
-        '+' to '₊', '-' to '₋', ' ' to ' ',
-    )
-    s = Regex("""\^\{\s*([0-9+\-ni\s]+)\s*\}""").replace(s) { m ->
-        m.groupValues[1].trim().map { supMap[it] ?: it }.joinToString("")
-    }
-    s = Regex("""\^([0-9n])""").replace(s) { m -> m.groupValues[1].map { supMap[it] ?: it }.joinToString("") }
-    s = Regex("""_\{\s*([0-9+\-\s]+)\s*\}""").replace(s) { m ->
-        m.groupValues[1].trim().map { subMap[it] ?: it }.joinToString("")
-    }
-    s = Regex("""_([0-9])""").replace(s) { m -> m.groupValues[1].map { subMap[it] ?: it }.joinToString("") }
-
-    return s.replace(Regex(" {3,}"), "  ").trim()
+    s = SUPERSCRIPT.replace(s) { raised(it.groupValues[1]) }
+    s = SUBSCRIPT.replace(s) { lowered(it.groupValues[1]) }
+    s = s.replace("\\{", "{").replace("\\}", "}").replace("\\%", "%")
+    return WIDE_GAP.replace(s, "  ").trim()
 }

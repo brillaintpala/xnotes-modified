@@ -21,14 +21,20 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 
+/** NVIDIA answered with an HTTP error; [code] lets a caller tell a withdrawn model from a rate limit. */
+class NvidiaHttpException(val code: Int, message: String) : IOException(message)
+
+/** The catalogue after a refresh, and what to tell the user when their model was replaced. */
+class ModelCatalogue(val models: List<NvidiaModel>, val notice: String?)
+
 /**
  * NVIDIA NIM OpenAI-compatible client (https://build.nvidia.com):
  * - Streaming chat completions (SSE) with cancellation & truthful status callbacks
  * - Vision (base64 JPEG) with capability detection
  * - Text-to-Image generation via https://ai.api.nvidia.com/v1/genai/{model}
  * - Configurable Reasoning mode (off / low / high) for supported models
- * - Safe built-in calculator tool calling (no eval) with user toggle
- * - Live auto-refreshing model catalog from /v1/models
+ * - Live auto-refreshing model catalog from /v1/models, whose rules are [NvidiaModels]
+ * - One-shot completions and yes/no decisions for Study Tube's lesson check and captions
  */
 object NvidiaAiClient {
     private const val PREFS = "notepad_nvidia_ai"
@@ -38,60 +44,31 @@ object NvidiaAiClient {
     private const val KEY_IMAGE_GEN_MODEL = "image_gen_model"
     private const val KEY_REASONING_MODE = "reasoning_mode"
     private const val KEY_REASONING_RATE = "reasoning_rate"
-    private const val KEY_CACHED_TEXT_MODELS = "cached_text_models"
-    private const val KEY_CACHED_VISION_MODELS = "cached_vision_models"
+    private const val KEY_CACHED_MODELS = "cached_text_models"
     private const val KEY_MODELS_UPDATED_AT = "models_updated_at"
 
-    private const val CHAT_ENDPOINT = "https://integrate.api.nvidia.com/v1/chat/completions"
-    private const val MODELS_ENDPOINT = "https://integrate.api.nvidia.com/v1/models"
+    private const val API_BASE = "https://integrate.api.nvidia.com/v1"
+    private const val CHAT_ENDPOINT = "$API_BASE/chat/completions"
+    private const val MODELS_ENDPOINT = "$API_BASE/models"
+    private const val DECISION_ENDPOINT = "$API_BASE/systemone"
     private const val GENAI_BASE = "https://ai.api.nvidia.com/v1/genai"
     private const val CACHE_TTL_MS = 30L * 60L * 1000L // 30 minutes live auto-refresh
 
-    const val DEFAULT_TEXT_MODEL = "meta/llama-3.3-70b-instruct"
-    const val DEFAULT_VISION_MODEL = "meta/llama-3.2-90b-vision-instruct"
+    /** Pictures sent with a turn: the newest ones, since each is a few hundred kilobytes of the request. */
+    private const val MAX_IMAGES = 2
+
+    const val DEFAULT_TEXT_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    const val DEFAULT_VISION_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
     const val DEFAULT_IMAGE_GEN_MODEL = "black-forest-labs/flux.1-schnell"
 
-    val IMAGE_GEN_MODELS: List<String> = listOf(
+    /** The image models NVIDIA hosts; the catalogue does not list them. */
+    val IMAGE_GEN_MODELS: List<NvidiaModel> = listOf(
         "black-forest-labs/flux.1-schnell",
         "black-forest-labs/flux.1-dev",
-        "stabilityai/stable-diffusion-3.5-large",
-        "qwen/qwen-image",
-    )
-
-    val FALLBACK_TEXT_MODELS: List<String> = listOf(
-        "meta/llama-4-maverick-17b-128e-instruct",
-        "meta/llama-4-scout-17b-16e-instruct",
-        "nvidia/nemotron-3.5-super-vl-120b-a12b",
-        "nvidia/nemotron-3-ultra-550b-a55b",
-        "nvidia/nemotron-3-super-120b-a12b",
-        "nvidia/nemotron-3-nano-30b-a3b",
-        "deepseek-ai/deepseek-r1",
-        "deepseek-ai/deepseek-v3.2",
-        "qwen/qwen3-235b-a22b",
-        "qwen/qwen3-vl-32b",
-        "meta/llama-3.3-70b-instruct",
-        "meta/llama-3.2-90b-vision-instruct",
-        "google/gemma-3-27b-it",
-        "microsoft/phi-4-multimodal-instruct",
-        "moonshotai/kimi-k2.5",
-        "openai/gpt-oss-120b",
-        "qwen/qwen2.5-vl-72b-instruct",
-        "mistralai/mistral-large-2-instruct",
-    )
-
-    val FALLBACK_VISION_MODELS: List<String> = listOf(
-        "meta/llama-4-maverick-17b-128e-instruct",
-        "meta/llama-4-scout-17b-16e-instruct",
-        "nvidia/nemotron-3.5-super-vl-120b-a12b",
-        "meta/llama-3.2-90b-vision-instruct",
-        "meta/llama-3.2-11b-vision-instruct",
-        "qwen/qwen3-vl-32b",
-        "qwen/qwen2.5-vl-72b-instruct",
-        "google/gemma-3-27b-it",
-        "microsoft/phi-4-multimodal-instruct",
-        "moonshotai/kimi-k2.5",
-        "mistralai/pixtral-12b-2409",
-    )
+        "black-forest-labs/flux.2-klein-4b",
+        "black-forest-labs/flux-3-image-klein",
+        "stabilityai/stable-diffusion-3-medium",
+    ).map { NvidiaModel(it, vision = false, reasoning = false) }
 
     private const val SYSTEM_PROMPT =
         "You are a concise, accurate multimodal study and notepad assistant. " +
@@ -107,31 +84,31 @@ object NvidiaAiClient {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_API, key.trim()).apply()
     }
 
-    fun getModel(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_MODEL, DEFAULT_TEXT_MODEL)
-            .orEmpty().ifBlank { DEFAULT_TEXT_MODEL }
+    fun getModel(context: Context): String = savedModel(context, KEY_MODEL, DEFAULT_TEXT_MODEL)
 
-    fun setModel(context: Context, model: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_MODEL, model.trim().ifBlank { DEFAULT_TEXT_MODEL }).apply()
-    }
+    fun setModel(context: Context, model: String) = saveModel(context, KEY_MODEL, model, DEFAULT_TEXT_MODEL)
 
-    fun getVisionModel(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_VISION_MODEL, DEFAULT_VISION_MODEL)
-            .orEmpty().ifBlank { DEFAULT_VISION_MODEL }
+    fun getVisionModel(context: Context): String = savedModel(context, KEY_VISION_MODEL, DEFAULT_VISION_MODEL)
 
-    fun setVisionModel(context: Context, model: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_VISION_MODEL, model.trim().ifBlank { DEFAULT_VISION_MODEL }).apply()
-    }
+    fun setVisionModel(context: Context, model: String) = saveModel(context, KEY_VISION_MODEL, model, DEFAULT_VISION_MODEL)
 
     fun getImageGenModel(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_IMAGE_GEN_MODEL, DEFAULT_IMAGE_GEN_MODEL)
-            .orEmpty().ifBlank { DEFAULT_IMAGE_GEN_MODEL }
+        prefs(context).getString(KEY_IMAGE_GEN_MODEL, "").orEmpty()
+            .takeIf { saved -> IMAGE_GEN_MODELS.any { it.id == saved } } ?: DEFAULT_IMAGE_GEN_MODEL
 
-    fun setImageGenModel(context: Context, model: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_IMAGE_GEN_MODEL, model.trim().ifBlank { DEFAULT_IMAGE_GEN_MODEL }).apply()
+    fun setImageGenModel(context: Context, model: String) = saveModel(context, KEY_IMAGE_GEN_MODEL, model, DEFAULT_IMAGE_GEN_MODEL)
+
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /** The saved choice, unless it is one an earlier version shipped and NVIDIA no longer serves. */
+    private fun savedModel(context: Context, key: String, default: String): String {
+        val saved = prefs(context).getString(key, "").orEmpty().trim()
+        if (saved.isEmpty()) return default
+        return if (saved in NvidiaModels.RETIRED && catalogue(context).none { it.id == saved }) default else saved
+    }
+
+    private fun saveModel(context: Context, key: String, model: String, default: String) {
+        prefs(context).edit().putString(key, model.trim().ifBlank { default }).apply()
     }
 
     /** "off", "low", or "high" */
@@ -154,57 +131,33 @@ object NvidiaAiClient {
             .putFloat(KEY_REASONING_RATE, rate.coerceIn(0f, 1f)).apply()
     }
 
-    fun getCachedTextModels(context: Context): List<String> {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CACHED_TEXT_MODELS, "").orEmpty()
-        val list = raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
-        return if (list.isNotEmpty()) list else FALLBACK_TEXT_MODELS
-    }
+    @Volatile
+    private var known: List<NvidiaModel>? = null
 
-    fun getCachedVisionModels(context: Context): List<String> {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CACHED_VISION_MODELS, "").orEmpty()
-        val list = raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
-        return if (list.isNotEmpty()) list else FALLBACK_VISION_MODELS
+    /** The chat models to pick from: the live list as last fetched, or a built-in one before that. */
+    fun catalogue(context: Context): List<NvidiaModel> = known ?: run {
+        val saved = NvidiaModels.decode(prefs(context).getString(KEY_CACHED_MODELS, "").orEmpty())
+            .filterNot { it.id in NvidiaModels.RETIRED && prefs(context).getLong(KEY_MODELS_UPDATED_AT, 0L) == 0L }
+        saved.ifEmpty { NvidiaModels.FALLBACK }.also { known = it }
     }
 
     fun isModelCacheStale(context: Context): Boolean {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val updatedAt = prefs.getLong(KEY_MODELS_UPDATED_AT, 0L)
-        val hasCache = !prefs.getString(KEY_CACHED_TEXT_MODELS, "").isNullOrBlank()
-        return !hasCache || (System.currentTimeMillis() - updatedAt) > CACHE_TTL_MS
+        val updatedAt = prefs(context).getLong(KEY_MODELS_UPDATED_AT, 0L)
+        val hasCache = !prefs(context).getString(KEY_CACHED_MODELS, "").isNullOrBlank()
+        return !hasCache || (System.currentTimeMillis() - updatedAt) !in 0..CACHE_TTL_MS
     }
 
-    fun isVisionModel(id: String): Boolean {
-        val s = id.lowercase()
-        return s.contains("vision") ||
-            s.contains("-vl") ||
-            s.contains("vl-") ||
-            s.contains("vlm") ||
-            s.contains("multimodal") ||
-            s.contains("omni") ||
-            s.contains("llama-4") ||
-            s.contains("gemma-3") ||
-            s.contains("gemma-4") ||
-            s.contains("pixtral") ||
-            s.contains("kimi-k2.5") ||
-            s.contains("mistral-small-3.1")
-    }
+    /** What NVIDIA's list says of [id] when it says anything, else what its name suggests. */
+    fun isVisionModel(id: String): Boolean = known?.firstOrNull { it.id == id }?.vision ?: NvidiaModels.looksVision(id)
 
-    fun supportsReasoning(id: String): Boolean {
-        val s = id.lowercase()
-        return s.contains("deepseek-r1") ||
-            s.contains("deepseek-v3") ||
-            s.contains("deepseek-v4") ||
-            s.contains("nemotron-3") ||
-            s.contains("nemotron-ultra") ||
-            s.contains("nemotron-super") ||
-            s.contains("qwen3") ||
-            s.contains("qwq") ||
-            s.contains("reasoning") ||
-            s.contains("gpt-oss") ||
-            s.contains("kimi")
-    }
+    fun supportsReasoning(id: String): Boolean = known?.firstOrNull { it.id == id }?.reasoning ?: NvidiaModels.looksReasoning(id)
 
-    suspend fun refreshModels(context: Context): Pair<List<String>, List<String>> = withContext(Dispatchers.IO) {
+    /**
+     * Fetches the live catalogue. A chosen model that was on the list before and has gone from it is
+     * replaced, and the result says so; one the user typed in is left alone.
+     */
+    suspend fun refreshModels(context: Context): ModelCatalogue = withContext(Dispatchers.IO) {
+        val before = catalogue(context).mapTo(HashSet()) { it.id }
         val apiKey = getApiKey(context)
         val conn = (URL(MODELS_ENDPOINT).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -214,79 +167,124 @@ object NvidiaAiClient {
             if (apiKey.isNotEmpty()) setRequestProperty("Authorization", "Bearer $apiKey")
         }
         try {
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) throw IOException("Could not fetch models (HTTP $code)")
-            val data = JSONObject(body).optJSONArray("data") ?: JSONArray()
-            val allIds = ArrayList<String>(data.length())
-            for (i in 0 until data.length()) {
-                val id = data.optJSONObject(i)?.optString("id")?.trim().orEmpty()
-                if (id.isNotEmpty()) allIds.add(id)
-            }
-
-            val filtered = allIds.distinct().filter { isActiveChatModel(it) }
-                .sortedWith(compareBy<String>({ modelPriority(it) }, { it.lowercase() }))
-            val vision = filtered.filter { isVisionModel(it) }
-            val textModels = if (filtered.isNotEmpty()) filtered else FALLBACK_TEXT_MODELS
-            val visionModels = if (vision.isNotEmpty()) vision else FALLBACK_VISION_MODELS
-
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putString(KEY_CACHED_TEXT_MODELS, textModels.joinToString("\n"))
-                .putString(KEY_CACHED_VISION_MODELS, visionModels.joinToString("\n"))
+            val body = conn.droppedOnCancel { readBody(it, "the model list") }
+            val models = NvidiaModels.parse(body)
+            if (models.isEmpty()) throw IOException("NVIDIA's model list came back empty. The saved list is still shown.")
+            prefs(context).edit()
+                .putString(KEY_CACHED_MODELS, NvidiaModels.encode(models))
                 .putLong(KEY_MODELS_UPDATED_AT, System.currentTimeMillis())
                 .apply()
+            val savedText = prefs(context).getString(KEY_MODEL, "").orEmpty()
+            val savedVision = prefs(context).getString(KEY_VISION_MODEL, "").orEmpty()
+            known = models
 
-            if (getModel(context) !in textModels && textModels.isNotEmpty()) setModel(context, textModels.first())
-            if (getVisionModel(context) !in visionModels && visionModels.isNotEmpty()) setVisionModel(context, visionModels.first())
-
-            textModels to visionModels
+            fun gone(id: String) = id.isNotEmpty() && models.none { it.id == id } && (id in before || id in NvidiaModels.RETIRED)
+            var notice: String? = null
+            if (gone(savedText)) {
+                setModel(context, models.first().id)
+                notice = "NVIDIA no longer offers ${NvidiaModels.displayName(savedText)}, so chats now use ${NvidiaModels.displayName(models.first().id)}."
+            }
+            if (gone(savedVision)) models.firstOrNull { it.vision }?.let { setVisionModel(context, it.id) }
+            ModelCatalogue(models, notice)
         } finally {
             conn.disconnect()
         }
     }
 
-    private fun isActiveChatModel(id: String): Boolean {
-        val s = id.lowercase()
-        val nonChat = listOf(
-            "embed", "rerank", "guard", "reward", "shield", "safety",
-            "whisper", "parakeet", "canary", "tts", "asr", "audio", "speech", "riva",
-            "flux", "sdxl", "stable-diffusion", "sd3", "cosmos", "trellis", "edify", "imagen",
-            "parse", "ocr", "bge-", "e5-", "nvclip", "clip", "deplot", "paligemma", "kosmos",
-            "fuyu", "neva", "vila", "gliner", "retriever", "qa-mistral", "starcode",
+    /** The response body, or the reason there is none in words. [what] names it in the message. */
+    private fun readBody(conn: HttpURLConnection, what: String, model: String = ""): String {
+        val code = conn.responseCode
+        if (code in 200..299) return conn.inputStream.bufferedReader().use { it.readText() }
+        val error = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        throw NvidiaHttpException(
+            code,
+            if (model.isEmpty() && code in 401..403) "NVIDIA refused $what (HTTP $code). Check your nvapi-... key in Settings."
+            else NvidiaSseParser.mapHttpError(code, model, conn.getHeaderField("Retry-After"), errorMessage(error)),
         )
-        if (nonChat.any { s.contains(it) }) return false
-        val eol = listOf(
-            "llama2", "llama-2", "llama3-8b", "llama3-70b", "llama-3-8b", "llama-3-70b",
-            "llama-3.1-8b", "llama-3.1-70b", "codellama",
-            "mistral-7b", "mixtral-8x7b", "mixtral-8x22b",
-            "gemma-2b", "gemma-7b", "gemma-2-", "codegemma",
-            "phi-2", "phi-3-mini", "phi-3-small", "phi-3-medium",
-            "qwen2-", "qwen1", "yi-", "solar-", "arctic", "dbrx", "jamba-1.5-mini",
-            "nemotron-4-", "nemotron-mini", "granite-3.0", "granite-20b", "granite-8b",
-        )
-        return eol.none { s.contains(it) }
     }
 
-    private fun modelPriority(id: String): Int {
-        val s = id.lowercase()
-        return when {
-            s.contains("llama-4-maverick") -> 0
-            s.contains("llama-4-scout") -> 1
-            s.contains("nemotron-3.5-super-vl") -> 2
-            s.contains("nemotron-3-ultra") -> 3
-            s.contains("nemotron-3-super") -> 4
-            s.contains("deepseek-r1") -> 5
-            s.contains("deepseek-v3") || s.contains("deepseek-v4") -> 6
-            s.contains("qwen3") -> 7
-            s.contains("kimi") -> 8
-            s.contains("gpt-oss") -> 9
-            s.contains("gemma-4") || s.contains("gemma-3-27b") -> 10
-            s.contains("llama-3.3-70b") -> 11
-            s.contains("llama-3.2-90b-vision") -> 12
-            s.contains("phi-4-multimodal") -> 13
-            s.contains("qwen2.5-vl") -> 14
-            else -> 20
+    /** What an error body says went wrong, in any of the shapes NVIDIA uses. */
+    private fun errorMessage(body: String): String? = runCatching {
+        val o = JSONObject(body)
+        listOf(o.optJSONObject("error")?.optString("message"), o.optString("detail"), o.optString("title"), o.optString("message"))
+            .firstOrNull { !it.isNullOrBlank() && it != "null" }
+    }.getOrNull()
+
+    private fun post(url: String, apiKey: String, accept: String, readTimeoutMs: Int): HttpURLConnection =
+        (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 20_000
+            readTimeout = readTimeoutMs
+            doOutput = true
+            setRequestProperty("Authorization", "Bearer $apiKey")
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", accept)
+        }
+
+    private fun HttpURLConnection.send(payload: JSONObject) {
+        outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+    }
+
+    /**
+     * One short answer read whole: no streaming, no thinking, and none of the chat's settings. An
+     * unavailable [model] throws an [NvidiaHttpException], so a caller can go on to the next.
+     */
+    suspend fun complete(context: Context, model: String, system: String, user: String, maxTokens: Int = 512): String =
+        withContext(Dispatchers.IO) {
+            val apiKey = getApiKey(context)
+            if (apiKey.isEmpty()) throw IOException("Add your NVIDIA API key in NVIDIA AI settings first.")
+            val payload = JSONObject()
+                .put("model", model)
+                .put(
+                    "messages",
+                    JSONArray()
+                        .put(JSONObject().put("role", "system").put("content", system))
+                        .put(JSONObject().put("role", "user").put("content", user)),
+                )
+                .put("temperature", 0.1)
+                .put("max_tokens", maxTokens)
+                .put("stream", false)
+            if (supportsReasoning(model)) payload.put("chat_template_kwargs", JSONObject().put("thinking", false).put("enable_thinking", false))
+            val body = try {
+                exchange(CHAT_ENDPOINT, apiKey, payload, model)
+            } catch (e: NvidiaHttpException) {
+                if (e.code != 400 || !payload.has("chat_template_kwargs")) throw e
+                payload.remove("chat_template_kwargs") // a model that does not know the switch refuses the whole request
+                exchange(CHAT_ENDPOINT, apiKey, payload, model)
+            }
+            val message = JSONObject(body).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+            val content = message?.takeUnless { it.isNull("content") }?.optString("content").orEmpty()
+            content.substringAfterLast("</think>").trim()
+        }
+
+    /**
+     * Asks a decision model a yes/no question about [state] and returns how likely yes is, from 0 to
+     * 1. These models answer in one step, where a chat model writes its answer out.
+     */
+    suspend fun decide(context: Context, model: String, state: String, question: String, yes: String, no: String): Double =
+        withContext(Dispatchers.IO) {
+            val apiKey = getApiKey(context)
+            if (apiKey.isEmpty()) throw IOException("Add your NVIDIA API key in NVIDIA AI settings first.")
+            val asked = JSONObject()
+                .put("type", "noul")
+                .put("instructions", question)
+                .put("criteria", JSONObject().put("true", yes).put("false", no))
+            val payload = JSONObject().put("model", model).put("state", state).put("questions", JSONObject().put("answer", asked))
+            val answer = JSONObject(exchange(DECISION_ENDPOINT, apiKey, payload, model)).optJSONObject("answers")?.optJSONObject("answer")
+            val score = answer?.optDouble("noul") ?: Double.NaN
+            if (score.isNaN()) throw IOException("'$model' gave no usable decision.")
+            score.coerceIn(0.0, 1.0)
+        }
+
+    private suspend fun exchange(url: String, apiKey: String, payload: JSONObject, model: String): String {
+        val conn = post(url, apiKey, "application/json", 30_000)
+        return try {
+            conn.droppedOnCancel {
+                it.send(payload)
+                readBody(it, "the request", model)
+            }
+        } finally {
+            conn.disconnect()
         }
     }
 
@@ -303,15 +301,18 @@ object NvidiaAiClient {
     /**
      * Streams a chat completion (SSE) with strict separation of internal reasoning (`thinking`)
      * and user-facing `answer`, real HTTP response-header inspection, and cancellation support.
+     * [images] are the pictures of [history], by message index: the newest go with the request, so a
+     * follow-up question can still be about the picture asked about before. The deltas are handed the
+     * whole text so far, to be read during the call: it goes on growing afterwards.
      */
     suspend fun streamChat(
         context: Context,
         history: List<AiMessage>,
-        image: Bitmap? = null,
+        images: Map<Int, Bitmap> = emptyMap(),
         extraSystemContext: String? = null,
         onPhase: (AiRequestPhase) -> Unit = {},
-        onThinkingDelta: (String) -> Unit = {},
-        onAnswerDelta: (String) -> Unit = {},
+        onThinkingDelta: (CharSequence) -> Unit = {},
+        onAnswerDelta: (CharSequence) -> Unit = {},
     ): StreamResult = withContext(Dispatchers.IO) {
         val apiKey = getApiKey(context)
         if (apiKey.isEmpty()) {
@@ -319,12 +320,10 @@ object NvidiaAiClient {
         }
 
         onPhase(AiRequestPhase.SENDING)
+        catalogue(context) // so the model's abilities come from the saved list, not only its name
         val currentModel = getModel(context)
-        val model = if (image != null) {
-            if (isVisionModel(currentModel)) currentModel else getVisionModel(context)
-        } else {
-            currentModel
-        }
+        val shown = images.keys.filter { it in history.indices && history[it].isUser }.sortedDescending().take(MAX_IMAGES).toSet()
+        val model = if (shown.isNotEmpty() && !isVisionModel(currentModel)) getVisionModel(context) else currentModel
 
         val messages = JSONArray().apply {
             val fullSystem = if (!extraSystemContext.isNullOrBlank()) {
@@ -334,8 +333,8 @@ object NvidiaAiClient {
             }
             put(JSONObject().put("role", "system").put("content", fullSystem))
             history.forEachIndexed { idx, m ->
-                val isLastUser = m.isUser && idx == history.lastIndex
-                if (isLastUser && image != null) {
+                val image = if (idx in shown) images[idx] else null
+                if (image != null) {
                     val b64 = bitmapToBase64Jpeg(image)
                     val contentArr = JSONArray()
                         .put(JSONObject().put("type", "text").put("text", m.text.ifBlank { "Solve or explain what is shown in this image." }))
@@ -386,103 +385,111 @@ object NvidiaAiClient {
             }
         }
 
-        onPhase(AiRequestPhase.CONNECTING)
-        val conn = (URL(CHAT_ENDPOINT).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 20_000
-            readTimeout = 90_000
-            doOutput = true
-            setRequestProperty("Authorization", "Bearer $apiKey")
-            setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("Accept", "text/event-stream")
+        try {
+            stream(apiKey, model, payload, onPhase, onThinkingDelta, onAnswerDelta)
+        } catch (e: NvidiaHttpException) {
+            // A model that does not know one of the optional fields refuses the whole request, so ask again without them.
+            if (e.code != 400 || OPTIONAL_FIELDS.none { payload.has(it) }) throw e
+            OPTIONAL_FIELDS.forEach { payload.remove(it) }
+            stream(apiKey, model, payload, onPhase, onThinkingDelta, onAnswerDelta)
         }
+    }
+
+    private val OPTIONAL_FIELDS = listOf("chat_template_kwargs", "reasoning_effort", "stream_options")
+
+    private suspend fun stream(
+        apiKey: String,
+        model: String,
+        payload: JSONObject,
+        onPhase: (AiRequestPhase) -> Unit,
+        onThinkingDelta: (CharSequence) -> Unit,
+        onAnswerDelta: (CharSequence) -> Unit,
+    ): StreamResult {
+        onPhase(AiRequestPhase.CONNECTING)
+        val connection = post(CHAT_ENDPOINT, apiKey, "text/event-stream", 90_000)
 
         val startedMs = System.currentTimeMillis()
         var firstAnswerMs = 0L
 
-        try {
-            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
+        return try {
+            connection.droppedOnCancel { conn ->
+                conn.send(payload)
+                val code = conn.responseCode
 
-            // Capture actual NVIDIA API rate-limit headers (never fabricated)
-            val headersMap = conn.headerFields.filterKeys { it != null }.mapKeys { it.key!! }
-            _usage.update { prev -> NvidiaSseParser.updateUsageFromHeaders(prev, headersMap, model, code) }
+                // Capture actual NVIDIA API rate-limit headers (never fabricated)
+                val headersMap = conn.headerFields.filterKeys { it != null }.mapKeys { it.key!! }
+                _usage.update { prev -> NvidiaSseParser.updateUsageFromHeaders(prev, headersMap, model, code) }
 
-            if (code !in 200..299) {
-                if (code == 429) onPhase(AiRequestPhase.RATE_LIMITED) else onPhase(AiRequestPhase.ERROR)
-                val errBody = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                val bodyMsg = runCatching {
-                    val o = JSONObject(errBody)
-                    o.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() && it != "null" }
-                        ?: o.optString("detail").takeIf { it.isNotBlank() && it != "null" }
-                        ?: o.optString("title").takeIf { it.isNotBlank() && it != "null" }
-                }.getOrNull()
-                val retryAfter = _usage.value.retryAfterSeconds
-                throw IOException(NvidiaSseParser.mapHttpError(code, model, retryAfter, bodyMsg))
-            }
+                if (code !in 200..299) {
+                    if (code == 429) onPhase(AiRequestPhase.RATE_LIMITED) else if (code != 400) onPhase(AiRequestPhase.ERROR)
+                    val errBody = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    throw NvidiaHttpException(code, NvidiaSseParser.mapHttpError(code, model, _usage.value.retryAfterSeconds, errorMessage(errBody)))
+                }
 
-            onPhase(AiRequestPhase.THINKING)
-            val parser = NvidiaSseParser()
-            val thinkingBuf = StringBuilder()
-            val answerBuf = StringBuilder()
+                onPhase(AiRequestPhase.THINKING)
+                val parser = NvidiaSseParser()
+                val thinkingBuf = StringBuilder()
+                val answerBuf = StringBuilder()
 
-            fun handleEvents(events: List<SseEvent>): Boolean {
-                for (ev in events) {
-                    when (ev) {
-                        is SseEvent.ThinkingDelta -> {
-                            thinkingBuf.append(ev.text)
-                            onThinkingDelta(thinkingBuf.toString())
-                        }
-                        is SseEvent.AnswerDelta -> {
-                            if (firstAnswerMs == 0L) {
-                                firstAnswerMs = System.currentTimeMillis()
-                                onPhase(AiRequestPhase.GENERATING)
+                fun handleEvents(events: List<SseEvent>): Boolean {
+                    for (ev in events) {
+                        when (ev) {
+                            is SseEvent.ThinkingDelta -> {
+                                thinkingBuf.append(ev.text)
+                                onThinkingDelta(thinkingBuf)
                             }
-                            answerBuf.append(ev.text)
-                            onAnswerDelta(answerBuf.toString())
-                        }
-                        is SseEvent.UsageUpdate -> {
-                            _usage.update { prev ->
-                                prev.copy(
-                                    lastPromptTokens = ev.promptTokens ?: prev.lastPromptTokens,
-                                    lastCompletionTokens = ev.completionTokens ?: prev.lastCompletionTokens,
-                                    lastTotalTokens = ev.totalTokens ?: prev.lastTotalTokens,
-                                )
+                            is SseEvent.AnswerDelta -> {
+                                if (firstAnswerMs == 0L) {
+                                    firstAnswerMs = System.currentTimeMillis()
+                                    onPhase(AiRequestPhase.GENERATING)
+                                }
+                                answerBuf.append(ev.text)
+                                onAnswerDelta(answerBuf)
                             }
+                            is SseEvent.UsageUpdate -> {
+                                _usage.update { prev ->
+                                    prev.copy(
+                                        lastPromptTokens = ev.promptTokens ?: prev.lastPromptTokens,
+                                        lastCompletionTokens = ev.completionTokens ?: prev.lastCompletionTokens,
+                                        lastTotalTokens = ev.totalTokens ?: prev.lastTotalTokens,
+                                    )
+                                }
+                            }
+                            is SseEvent.Failed -> throw IOException("NVIDIA stopped the answer: ${ev.message}")
+                            is SseEvent.Done -> return true
                         }
-                        is SseEvent.Done -> return true
+                    }
+                    return false
+                }
+
+                BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
+                    var line: String?
+                    while (reader.readLine().also { line = it } != null) {
+                        currentCoroutineContext().ensureActive()
+                        if (handleEvents(parser.parseLine(line.orEmpty()))) break
                     }
                 }
-                return false
-            }
+                handleEvents(parser.flush())
 
-            BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
-                var line: String?
-                while (reader.readLine().also { line = it } != null) {
-                    currentCoroutineContext().ensureActive()
-                    if (handleEvents(parser.parseLine(line.orEmpty()))) break
+                val finalAnswer = answerBuf.toString().trim()
+                val finalThinking = thinkingBuf.toString().trim()
+                val thinkEndMs = if (firstAnswerMs > 0L) firstAnswerMs else System.currentTimeMillis()
+                val thinkSec = (((thinkEndMs - startedMs) + 500L) / 1000L).toInt().coerceAtLeast(1)
+
+                val resolvedAnswer = when {
+                    finalAnswer.isNotEmpty() && finalAnswer != "null" -> finalAnswer
+                    finalThinking.isNotEmpty() -> {
+                        // Model reached max_tokens during thinking or emitted answer inside reasoning_content
+                        val tail = finalThinking.split("\n\n").lastOrNull { it.isNotBlank() } ?: finalThinking
+                        "$tail\n\n*(Note: Model spent its token budget while thinking. Increase the Reasoning Rate slider or turn Reasoning OFF for a fuller answer.)*"
+                    }
+                    else -> throw IOException("Model '$model' returned an empty response. Try another model or retry.")
                 }
+                onPhase(AiRequestPhase.COMPLETED)
+                StreamResult(answer = resolvedAnswer, thinking = finalThinking, thinkingSeconds = thinkSec)
             }
-            handleEvents(parser.flush())
-
-            val finalAnswer = answerBuf.toString().trim()
-            val finalThinking = thinkingBuf.toString().trim()
-            val thinkEndMs = if (firstAnswerMs > 0L) firstAnswerMs else System.currentTimeMillis()
-            val thinkSec = (((thinkEndMs - startedMs) + 500L) / 1000L).toInt().coerceAtLeast(1)
-
-            val resolvedAnswer = when {
-                finalAnswer.isNotEmpty() && finalAnswer != "null" -> finalAnswer
-                finalThinking.isNotEmpty() -> {
-                    // Model reached max_tokens during thinking or emitted answer inside reasoning_content
-                    val tail = finalThinking.split("\n\n").lastOrNull { it.isNotBlank() } ?: finalThinking
-                    "$tail\n\n*(Note: Model spent its token budget while thinking. Increase the Reasoning Rate slider or turn Reasoning OFF for a fuller answer.)*"
-                }
-                else -> throw IOException("Model '$model' returned an empty response. Try another model or retry.")
-            }
-            onPhase(AiRequestPhase.COMPLETED)
-            StreamResult(answer = resolvedAnswer, thinking = finalThinking, thinkingSeconds = thinkSec)
         } finally {
-            conn.disconnect()
+            connection.disconnect()
         }
     }
 
@@ -502,29 +509,15 @@ object NvidiaAiClient {
         val model = getImageGenModel(context)
         onStatus("Generating image with $model...")
 
-        val payload = JSONObject()
-            .put("prompt", prompt)
-            .put("width", 1024)
-            .put("height", 1024)
-            .put("steps", if (model.contains("schnell")) 4 else 28)
-
-        val conn = (URL("$GENAI_BASE/$model").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 20_000
-            readTimeout = 90_000
-            doOutput = true
-            setRequestProperty("Authorization", "Bearer $apiKey")
-            setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("Accept", "application/json")
-        }
-
+        val connection = post("$GENAI_BASE/$model", apiKey, "application/json", 90_000)
         try {
-            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) {
-                throw IOException("Image generation failed (HTTP $code). Try another image model in Settings.")
+            val body = connection.droppedOnCancel { conn ->
+                conn.send(imageRequest(model, prompt))
+                try {
+                    readBody(conn, "the image", model)
+                } catch (e: NvidiaHttpException) {
+                    throw if (e.code == 404 || e.code == 410) IOException("'$model' is no longer hosted (HTTP ${e.code}). Pick another image model in Settings.") else e
+                }
             }
             val root = JSONObject(body)
             val b64 = root.optJSONArray("artifacts")?.optJSONObject(0)?.optString("base64")
@@ -534,7 +527,18 @@ object NvidiaAiClient {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                 ?: throw IOException("Could not decode generated image.")
         } finally {
-            conn.disconnect()
+            connection.disconnect()
+        }
+    }
+
+    /** The request each family of image models takes; one it does not know a field of is refused. */
+    private fun imageRequest(model: String, prompt: String): JSONObject {
+        val body = JSONObject().put("prompt", prompt)
+        return when {
+            "stable-diffusion" in model -> body.put("aspect_ratio", "1:1").put("cfg_scale", 5).put("steps", 30)
+            // The distilled models draw in four steps and take no guidance.
+            "schnell" in model || "klein-4b" in model -> body.put("width", 1024).put("height", 1024).put("cfg_scale", 0).put("steps", 4)
+            else -> body.put("width", 1024).put("height", 1024).put("cfg_scale", 3.5).put("steps", 28)
         }
     }
 
@@ -553,6 +557,7 @@ object NvidiaAiClient {
         }
         val out = ByteArrayOutputStream()
         scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        if (scaled !== bmp) scaled.recycle()
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 }

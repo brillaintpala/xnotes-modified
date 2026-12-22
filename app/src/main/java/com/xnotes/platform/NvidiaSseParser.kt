@@ -40,6 +40,9 @@ sealed class SseEvent {
     data class ThinkingDelta(val text: String) : SseEvent()
     data class AnswerDelta(val text: String) : SseEvent()
     data class UsageUpdate(val promptTokens: Int?, val completionTokens: Int?, val totalTokens: Int?) : SseEvent()
+
+    /** The server gave up part way through and said why. */
+    data class Failed(val message: String) : SseEvent()
     data object Done : SseEvent()
 }
 
@@ -65,6 +68,12 @@ class NvidiaSseParser {
         val root = runCatching { JSONObject(data) }.getOrNull() ?: return emptyList()
         val out = ArrayList<SseEvent>(2)
 
+        // An error can arrive in the stream itself, after a 200 status
+        if (!root.isNull("error") && root.optJSONArray("choices") == null) {
+            val message = root.optJSONObject("error")?.optString("message") ?: root.optString("error")
+            return listOf(SseEvent.Failed(message.ifBlank { "unknown error" }))
+        }
+
         // Optional token usage block
         val usage = root.optJSONObject("usage")
         if (usage != null) {
@@ -78,8 +87,9 @@ class NvidiaSseParser {
 
         val delta = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: return out
 
-        // 1. Dedicated reasoning field (e.g. DeepSeek-R1 / Nemotron / QwQ)
-        val rPart = if (!delta.isNull("reasoning_content")) delta.optString("reasoning_content", "") else ""
+        // 1. Dedicated reasoning field (e.g. DeepSeek-R1 / Nemotron / QwQ), named "reasoning" by newer servers
+        val rKey = if (!delta.isNull("reasoning_content")) "reasoning_content" else "reasoning"
+        val rPart = if (!delta.isNull(rKey)) delta.optString(rKey, "") else ""
         if (rPart.isNotEmpty() && rPart != "null") {
             out.add(SseEvent.ThinkingDelta(rPart))
         }
@@ -209,6 +219,8 @@ class NvidiaSseParser {
                 401 -> "Authentication failed (HTTP 401). Check your NVIDIA nvapi-... key in Settings."
                 403 -> "Access denied (HTTP 403). Your NVIDIA account may not have access to '$model'."
                 404 -> "Model '$model' not found (HTTP 404). Pick another model from the dropdown."
+                410 -> "NVIDIA has retired '$model' (HTTP 410). Pick another model from the dropdown."
+                402 -> "Your NVIDIA account is out of credits (HTTP 402). See build.nvidia.com."
                 408 -> "Request timed out (HTTP 408). Please try again."
                 429 -> {
                     val retryHint = if (!retryAfter.isNullOrBlank()) " Retry after ${retryAfter}s." else " Wait a moment and retry."

@@ -2,6 +2,8 @@ package com.xnotes.platform
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -29,6 +31,7 @@ data class WebSearchResponse(
  *    falls back to user's SearXNG URL template:
  *    `https://<site>.com/search?q=YOUR_QUERY&format=json`
  *    (with generous timeout since public SearXNG instances can take time to load).
+ * 3. With neither set up, or a Tavily quota used up, Tavily's keyless access: a few searches without an account.
  */
 object WebSearchClient {
     private const val PREFS = "notepad_web_search"
@@ -58,8 +61,12 @@ object WebSearchClient {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SEARXNG_TEMPLATE, template.trim()).apply()
     }
 
-    fun isConfigured(context: Context): Boolean =
-        getTavilyKey(context).isNotEmpty() || getSearxngTemplate(context).isNotEmpty()
+    /** Which service answers the next search, for the status line. */
+    fun providerLabel(context: Context): String = when {
+        getTavilyKey(context).isNotEmpty() -> "Tavily"
+        getSearxngTemplate(context).isNotEmpty() -> "SearXNG"
+        else -> "Tavily (no key)"
+    }
 
     suspend fun search(
         context: Context,
@@ -72,59 +79,39 @@ object WebSearchClient {
 
         val tavilyKey = getTavilyKey(context)
         val searxTemplate = getSearxngTemplate(context)
-        var tavilyFailureNote: String? = null
-
-        // 1. Try Tavily first
-        if (tavilyKey.isNotEmpty()) {
-            onStatus("Searching web via Tavily...")
-            try {
-                val hits = searchTavily(tavilyKey, cleanQuery, maxResults)
-                if (hits.isNotEmpty()) {
-                    onStatus("Found ${hits.size} sources via Tavily")
-                    return@withContext WebSearchResponse("Tavily", hits)
-                }
-                tavilyFailureNote = "Tavily returned no results"
-            } catch (e: Exception) {
-                tavilyFailureNote = e.message ?: "Tavily unavailable"
-                if (searxTemplate.isNotEmpty()) {
-                    onStatus("Tavily unavailable (${tavilyFailureNote.take(40)}), switching to SearXNG...")
-                }
-            }
+        val providers = buildList<Pair<String, suspend () -> List<WebSearchHit>>> {
+            if (tavilyKey.isNotEmpty()) add("Tavily" to { searchTavily(tavilyKey, cleanQuery, maxResults) })
+            if (searxTemplate.isNotEmpty()) add("SearXNG" to { searchSearxng(searxTemplate, cleanQuery, maxResults) })
+            // Someone who set up only a SearXNG site chose where their searches go; nothing else is asked for them.
+            if (tavilyKey.isNotEmpty() || searxTemplate.isEmpty()) add("Tavily (no key)" to { searchTavily(null, cleanQuery, maxResults) })
         }
-
-        // 2. Fall back to SearXNG only if Tavily was not set or failed/exhausted
-        if (searxTemplate.isNotEmpty()) {
-            onStatus("Searching via SearXNG (may take a moment to load)...")
+        val failures = ArrayList<String>()
+        for ((name, run) in providers) {
+            onStatus(if (failures.isEmpty()) "Searching web via $name..." else "${failures.last().take(48)}, trying $name...")
             try {
-                val hits = searchSearxng(searxTemplate, cleanQuery, maxResults)
+                val hits = run()
                 if (hits.isNotEmpty()) {
-                    onStatus("Found ${hits.size} sources via SearXNG")
-                    return@withContext WebSearchResponse(
-                        provider = "SearXNG",
-                        hits = hits,
-                        note = tavilyFailureNote,
-                    )
+                    onStatus("Found ${hits.size} sources via $name")
+                    return@withContext WebSearchResponse(name, hits, failures.firstOrNull())
                 }
-                return@withContext WebSearchResponse("SearXNG", emptyList(), "SearXNG returned no results")
+                failures.add("$name found nothing")
             } catch (e: Exception) {
-                return@withContext WebSearchResponse(
-                    provider = "SearXNG",
-                    hits = emptyList(),
-                    note = "SearXNG error: ${e.message?.take(80)}",
+                currentCoroutineContext().ensureActive()
+                failures.add(
+                    when (e) {
+                        is java.net.UnknownHostException -> "$name could not be reached"
+                        is java.net.SocketTimeoutException -> "$name took too long"
+                        else -> e.message?.take(90) ?: "$name failed"
+                    },
                 )
             }
         }
-
-        WebSearchResponse(
-            provider = "None",
-            hits = emptyList(),
-            note = tavilyFailureNote ?: "Add a Tavily API key or SearXNG URL in Settings to enable Web Search.",
-        )
+        WebSearchResponse("None", emptyList(), failures.distinct().joinToString("; "))
     }
 
-    private fun searchTavily(apiKey: String, query: String, maxResults: Int): List<WebSearchHit> {
+    /** A Tavily search with [apiKey], or as a guest when it is null. */
+    private suspend fun searchTavily(apiKey: String?, query: String, maxResults: Int): List<WebSearchHit> {
         val payload = JSONObject()
-            .put("api_key", apiKey)
             .put("query", query)
             .put("search_depth", "basic")
             .put("max_results", maxResults)
@@ -137,27 +124,30 @@ object WebSearchClient {
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "application/json")
+            if (apiKey != null) setRequestProperty("Authorization", "Bearer $apiKey")
+            else setRequestProperty("X-Tavily-Access-Mode", "keyless")
         }
-        try {
-            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (code == 402 || code == 429 || code == 432) {
-                throw IOException("Tavily quota used up (HTTP $code)")
-            }
-            if (code !in 200..299) {
-                throw IOException("Tavily HTTP $code")
-            }
-            val arr = JSONObject(body).optJSONArray("results") ?: JSONArray()
-            return buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val title = o.optString("title").trim()
-                    val url = o.optString("url").trim()
-                    val content = o.optString("content").trim()
-                    if (title.isNotEmpty() || content.isNotEmpty()) {
-                        add(WebSearchHit(title = title.ifEmpty { url }, url = url, snippet = content.take(400)))
+        return try {
+            conn.droppedOnCancel {
+                conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                when {
+                    code == 401 || code == 403 -> throw IOException(if (apiKey != null) "Tavily refused the API key (HTTP $code)" else "Tavily needs an API key here (HTTP $code)")
+                    code == 402 || code == 429 || code == 432 || code == 433 -> throw IOException("Tavily quota used up (HTTP $code)")
+                    code !in 200..299 -> throw IOException("Tavily HTTP $code")
+                }
+                val arr = JSONObject(body).optJSONArray("results") ?: JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val title = o.optString("title").trim()
+                        val url = o.optString("url").trim()
+                        val content = o.optString("content").trim()
+                        if (title.isNotEmpty() || content.isNotEmpty()) {
+                            add(WebSearchHit(title = title.ifEmpty { url }, url = url, snippet = content.take(400)))
+                        }
                     }
                 }
             }
@@ -166,39 +156,33 @@ object WebSearchClient {
         }
     }
 
-    private fun searchSearxng(template: String, query: String, maxResults: Int): List<WebSearchHit> {
-        val encoded = URLEncoder.encode(query, "UTF-8")
-        val resolvedUrl = when {
-            template.contains("YOUR_QUERY") -> template.replace("YOUR_QUERY", encoded)
-            template.contains("{query}") -> template.replace("{query}", encoded)
-            template.contains("%s") -> template.replace("%s", encoded)
-            template.contains("q=") -> template + encoded
-            else -> {
-                val sep = if (template.contains("?")) "&" else "?"
-                "${template}${sep}q=$encoded&format=json"
-            }
-        }
-        val conn = (URL(resolvedUrl).openConnection() as HttpURLConnection).apply {
+    private suspend fun searchSearxng(template: String, query: String, maxResults: Int): List<WebSearchHit> {
+        val conn = (URL(searxngUrl(template, query)).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 20_000
             readTimeout = 30_000 // SearXNG instances can take time to load
             setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "NotepadLite/0.9.14")
+            setRequestProperty("User-Agent", "NotepadLite")
         }
-        try {
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) throw IOException("SearXNG HTTP $code")
-            val arr = JSONObject(body).optJSONArray("results") ?: JSONArray()
-            return buildList {
-                for (i in 0 until minOf(arr.length(), maxResults)) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val title = o.optString("title").trim()
-                    val url = o.optString("url").trim()
-                    val content = o.optString("content").trim()
-                    if (title.isNotEmpty() || content.isNotEmpty()) {
-                        add(WebSearchHit(title = title.ifEmpty { url }, url = url, snippet = content.take(400)))
+        return try {
+            conn.droppedOnCancel {
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (code == 403 || (code in 200..299 && !body.trimStart().startsWith("{"))) {
+                    throw IOException("This SearXNG site does not allow JSON results")
+                }
+                if (code !in 200..299) throw IOException("SearXNG HTTP $code")
+                val arr = JSONObject(body).optJSONArray("results") ?: JSONArray()
+                buildList {
+                    for (i in 0 until minOf(arr.length(), maxResults)) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val title = o.optString("title").trim()
+                        val url = o.optString("url").trim()
+                        val content = o.optString("content").trim()
+                        if (title.isNotEmpty() || content.isNotEmpty()) {
+                            add(WebSearchHit(title = title.ifEmpty { url }, url = url, snippet = content.take(400)))
+                        }
                     }
                 }
             }
@@ -206,6 +190,19 @@ object WebSearchClient {
             conn.disconnect()
         }
     }
+
+    /** [template] with [query] in it: at its placeholder, else as the value of its q parameter. */
+    internal fun searxngUrl(template: String, query: String): String {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val withQuery = listOf("YOUR_QUERY", "{query}", "%s").firstOrNull { it in template }?.let { template.replace(it, encoded) }
+            ?: Regex("([?&]q=)[^&#]*").find(template)?.let { template.replaceRange(it.range, it.groupValues[1] + encoded) }
+            ?: (template + (if ("?" in template) "&" else "?") + "q=" + encoded)
+        return if ("format=" in withQuery) withQuery else "$withQuery&format=json"
+    }
+
+    /** The list a grounded answer ends with, so its [1] and [2] lead somewhere. */
+    fun formatSources(hits: List<WebSearchHit>): String =
+        if (hits.isEmpty()) "" else hits.withIndex().joinToString("\n", prefix = "\n\n**Sources**\n") { (i, hit) -> "${i + 1}. ${hit.title} — ${hit.url}" }
 
     fun formatForPrompt(res: WebSearchResponse): String {
         if (res.hits.isEmpty()) return ""

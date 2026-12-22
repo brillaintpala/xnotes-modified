@@ -106,6 +106,11 @@ fun KaTeXMathView(
                 )
             }
         },
+        // A web view holds a renderer until it is told to let go, and an answer can have a dozen of them.
+        onRelease = { webView ->
+            webView.stopLoading()
+            webView.destroy()
+        },
         modifier = modifier
             .fillMaxWidth()
             .wrapContentHeight(),
