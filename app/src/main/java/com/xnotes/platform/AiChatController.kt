@@ -46,7 +46,7 @@ private const val DREW = "Generated image for:"
 
 /** Whether the question at [index] was for a picture: it says so, and no answer in words came of it. */
 internal fun asksForPicture(messages: List<AiMessage>, index: Int): Boolean =
-    messages[index].text.startsWith(DRAW) && messages.getOrNull(index + 1)?.text?.startsWith(DREW) != false
+    messages[index].text.startsWith(DRAW) && messages.getOrNull(index + 1)?.let { it.isUser || it.text.startsWith(DREW) } != false
 
 /**
  * Process-scoped background AI controller so NVIDIA AI keeps streaming & answering

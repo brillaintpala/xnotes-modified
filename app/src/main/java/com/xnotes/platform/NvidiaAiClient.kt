@@ -24,6 +24,21 @@ import java.net.URL
 /** NVIDIA answered with an HTTP error; [code] lets a caller tell a withdrawn model from a rate limit. */
 class NvidiaHttpException(val code: Int, message: String) : IOException(message)
 
+/**
+ * [history] as turns that alternate, each the places of its messages: a question that got no answer goes
+ * with the one after it, because some models refuse two in a row, and one failed answer would then fail
+ * every later question in the chat. A picture that was never drawn is no question for a chat model.
+ */
+internal fun turns(history: List<AiMessage>): List<List<Int>> {
+    val out = ArrayList<MutableList<Int>>()
+    for (i in history.indices) {
+        val answered = history.getOrNull(i + 1)?.isUser != true
+        if (!answered && asksForPicture(history, i)) continue
+        if (out.isNotEmpty() && history[out.last().first()].isUser == history[i].isUser) out.last() += i else out += mutableListOf(i)
+    }
+    return out
+}
+
 /** The catalogue after a refresh, and what to tell the user when their model was replaced. */
 class ModelCatalogue(val models: List<NvidiaModel>, val notice: String?)
 
@@ -332,18 +347,18 @@ object NvidiaAiClient {
                 SYSTEM_PROMPT
             }
             put(JSONObject().put("role", "system").put("content", fullSystem))
-            history.forEachIndexed { idx, m ->
-                val image = if (idx in shown) images[idx] else null
-                if (image != null) {
-                    val b64 = bitmapToBase64Jpeg(image)
-                    val contentArr = JSONArray()
-                        .put(JSONObject().put("type", "text").put("text", m.text.ifBlank { "Solve or explain what is shown in this image." }))
-                        .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64")))
-                    put(JSONObject().put("role", "user").put("content", contentArr))
-                } else {
-                    // Only ever send actual user/assistant final responses (never thinking or UI status)
-                    put(JSONObject().put("role", if (m.isUser) "user" else "assistant").put("content", m.text))
+            for (turn in turns(history)) {
+                // Only ever send actual user/assistant final responses (never thinking or UI status)
+                val text = turn.map { history[it].text }.filter { it.isNotBlank() }.joinToString("\n\n")
+                val pictures = turn.filter { it in shown }.mapNotNull { images[it] }
+                val content: Any = if (pictures.isEmpty()) text else JSONArray().apply {
+                    put(JSONObject().put("type", "text").put("text", text.ifEmpty { "Solve or explain what is shown in this image." }))
+                    for (picture in pictures) {
+                        val url = "data:image/jpeg;base64," + bitmapToBase64Jpeg(picture)
+                        put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", url)))
+                    }
                 }
+                put(JSONObject().put("role", if (history[turn.first()].isUser) "user" else "assistant").put("content", content))
             }
         }
 
