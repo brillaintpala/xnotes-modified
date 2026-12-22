@@ -1,5 +1,6 @@
 package com.xnotes.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,6 +42,8 @@ import com.xnotes.ui.icons.XnotesIcons
 import com.xnotes.ui.theme.LocalPalette
 import com.xnotes.ui.theme.toComposeColor
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 private data class SplitCandidate(
@@ -49,6 +52,39 @@ private data class SplitCandidate(
     val documentUri: String,
     val kind: DocumentKind?,
 )
+
+/** What the folder [root] held the last time the dialog read it, shown at once while it is read again. */
+private class SplitListing(val root: String, val candidates: List<SplitCandidate>)
+
+private var lastListing: SplitListing? = null
+
+/** How often a long read shows what it has found so far. */
+private const val SHOW_MS = 500L
+
+/** Every note, PDF and canvas under [root], by name; [onSome] gets those found so far while a large folder is read. IO. */
+private suspend fun splitCandidates(editor: Editor, root: String, onSome: suspend (List<SplitCandidate>) -> Unit): List<SplitCandidate> {
+    fun List<SplitCandidate>.byName() = sortedBy { it.title.lowercase() }
+    val found = ArrayList<SplitCandidate>()
+    val seen = HashSet<String>()
+    val queue = ArrayDeque<Pair<String, String>>()
+    queue.add(editor.browseRootDocId(root) to "")
+    var shownAt = SystemClock.elapsedRealtime()
+    while (queue.isNotEmpty()) {
+        currentCoroutineContext().ensureActive()
+        val (docId, path) = queue.removeFirst()
+        if (!seen.add(docId)) continue // guard against any cyclic SAF links
+        for (entry in editor.browseChildren(root, docId)) {
+            if (entry.isDir) queue.add(editor.browseDocId(entry.documentUri) to if (path.isEmpty()) entry.name else "$path/${entry.name}")
+            else found.add(SplitCandidate(DocumentKind.stripSuffix(entry.name), path, entry.documentUri, DocumentKind.ofName(entry.name)))
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (now - shownAt >= SHOW_MS) {
+            shownAt = now
+            onSome(found.byName())
+        }
+    }
+    return found.byName()
+}
 
 /** Dialog triggered by the toolbar's `+` button to pick a second note/PDF/canvas to open in split screen. */
 @Composable
@@ -65,49 +101,27 @@ internal fun SplitNotePickerDialog(
 
     var query by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
-    var candidates by remember { mutableStateOf<List<SplitCandidate>>(emptyList()) }
+    var listed by remember { mutableStateOf<List<SplitCandidate>>(emptyList()) }
 
     LaunchedEffect(editor.browseRoot) {
         loading = true
         val root = editor.browseRoot
-        candidates = if (root == null) {
-            emptyList()
-        } else {
-            withContext(Dispatchers.IO) {
-                val collected = mutableListOf<SplitCandidate>()
-                val queue = ArrayDeque<Pair<String, String>>()
-                queue.add(editor.browseRootDocId(root) to "")
-                var visited = 0
-                while (queue.isNotEmpty() && visited < 200) {
-                    val (docId, path) = queue.removeFirst()
-                    visited++
-                    val children = runCatching { editor.browseChildren(root, docId) }.getOrDefault(emptyList())
-                    for (entry in children) {
-                        if (entry.isDir) {
-                            val subPath = if (path.isEmpty()) entry.name else "$path/${entry.name}"
-                            queue.add(editor.browseDocId(entry.documentUri) to subPath)
-                        } else if (entry.documentUri != currentUri) {
-                            collected.add(
-                                SplitCandidate(
-                                    title = DocumentKind.stripSuffix(entry.name),
-                                    folderPath = path,
-                                    documentUri = entry.documentUri,
-                                    kind = DocumentKind.ofName(entry.name),
-                                )
-                            )
-                        }
-                    }
-                }
-                collected.sortedBy { it.title.lowercase() }
+        val known = lastListing?.takeIf { it.root == root }?.candidates
+        listed = known.orEmpty()
+        if (root != null) {
+            listed = withContext(Dispatchers.IO) {
+                splitCandidates(editor, root) { some -> if (known == null) withContext(Dispatchers.Main) { listed = some } }
             }
+            lastListing = SplitListing(root, listed)
         }
         loading = false
     }
 
+    val candidates = remember(listed, currentUri) { listed.filter { it.documentUri != currentUri } }
     val filtered = remember(candidates, query) {
-        val q = query.trim().lowercase()
+        val q = query.trim()
         if (q.isEmpty()) candidates
-        else candidates.filter { it.title.lowercase().contains(q) || it.folderPath.lowercase().contains(q) }
+        else candidates.filter { it.title.contains(q, ignoreCase = true) || it.folderPath.contains(q, ignoreCase = true) }
     }
 
     AlertDialog(
@@ -142,7 +156,7 @@ internal fun SplitNotePickerDialog(
                 )
 
                 when {
-                    loading -> {
+                    loading && filtered.isEmpty() -> {
                         Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(color = accentColor, modifier = Modifier.size(28.dp))
                         }
