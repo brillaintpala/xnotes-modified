@@ -423,6 +423,11 @@ object TubePlayer {
             if (size.width > 0 && size.height > 0) ratio = size.width * size.pixelWidthHeightRatio / size.height
         }
 
+        // A video that is over sends no more pictures, so a surface it moves to would stay black.
+        override fun onSurfaceSizeChanged(width: Int, height: Int) {
+            if (ended && !live && width > 0 && durationMs > 0) exo?.seekTo(durationMs)
+        }
+
         override fun onTracksChanged(tracks: Tracks) {
             val known = streams?.pictures?.associateBy { it.id } ?: return
             val playable = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }

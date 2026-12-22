@@ -492,8 +492,8 @@ internal fun StudyTubePlayer(fullscreen: Boolean) {
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        LessonPills(menu, fullscreen, onMenu = { menu = it })
                         if (!roomy) playback()
+                        LessonPills(menu, fullscreen, onMenu = { menu = it })
                     }
                     val length = TubePlayer.durationMs
                     if (TubePlayer.live) {

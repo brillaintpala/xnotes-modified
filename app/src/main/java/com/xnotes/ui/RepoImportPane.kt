@@ -43,6 +43,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -157,9 +158,14 @@ internal fun RepoImportPane(
             )
         }
 
-        // Tab switcher: GitHub | Pull from Web | Study Tube | Downloads. A phone is narrower than all four.
+        // Tab switcher: GitHub | Pull from Web | Study Tube | Downloads. A phone is narrower than all four,
+        // so the row moves along with the choice and the chosen one is in sight.
+        val tabRow = rememberScrollState()
+        LaunchedEffect(activeTab, tabRow.maxValue) {
+            if (tabRow.maxValue in 1 until Int.MAX_VALUE) tabRow.animateScrollTo(tabRow.maxValue * activeTab.ordinal / RepoImportTab.entries.lastIndex)
+        }
         Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().horizontalScroll(tabRow).padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val doneCount = downloads.count { it.status == DownloadStatus.DONE }
