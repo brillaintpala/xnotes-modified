@@ -1,11 +1,16 @@
-"""Drives the app on an emulator through adb, and keeps screenshots and a log of it in out/."""
-import os, re, subprocess, time, traceback
+"""Drives the app on an emulator through adb, and keeps screenshots and a log of it in out/.
+
+drive.py PART     goes through the stages of PART"""
+import io, os, re, subprocess, sys, threading, time, traceback, urllib.request
 import xml.etree.ElementTree as ET
+from PIL import Image
 
 PKG = 'com.zui.notes'
+PART = sys.argv[1]
 os.makedirs('out', exist_ok=True)
 LOG = open('out/log.txt', 'w')
 T0 = time.time()
+SHOTS = [0]
 
 
 def say(msg):
@@ -31,13 +36,9 @@ class Node:
         self.text = n.get('text') or ''
         self.desc = n.get('content-desc') or ''
         self.cls = n.get('class') or ''
-        self.pkg = n.get('package') or ''
         x1, y1, x2, y2 = map(int, re.findall(r'-?\d+', n.get('bounds')))
         self.box = (x1, y1, x2, y2)
         self.x, self.y = (x1 + x2) // 2, (y1 + y2) // 2
-
-    def __repr__(self):
-        return f'{self.text or self.desc!r}@{self.x},{self.y}'
 
 
 def dump(tries=3):
@@ -61,7 +62,7 @@ def wait(pattern, secs=20):
         hits = match(dump(1), pattern)
         if hits:
             return hits
-        time.sleep(0.5)
+        time.sleep(0.4)
     say(f'  not seen in {secs}s: {pattern}')
     return []
 
@@ -69,10 +70,10 @@ def wait(pattern, secs=20):
 def tap(n):
     x, y = (n.x, n.y) if isinstance(n, Node) else n
     sh(f'input tap {x} {y}')
-    time.sleep(0.8)
+    time.sleep(0.7)
 
 
-def press(pattern, secs=20, which=0):
+def press(pattern, secs=15, which=0):
     hits = wait(pattern, secs)
     if not hits:
         raise RuntimeError(f'nothing to press: {pattern}')
@@ -85,12 +86,24 @@ def write(text):
     time.sleep(0.6)
 
 
+def picture():
+    return adb('exec-out', 'screencap', '-p')
+
+
+def keep(png, name):
+    SHOTS[0] += 1
+    try:
+        Image.open(io.BytesIO(png)).convert('RGB').save(f'out/{SHOTS[0]:02d}-{name}.jpg', quality=82)
+    except Exception as e:
+        say(f'  no picture of {name}: {e!r}')
+
+
 def shot(name, texts=True):
-    open(f'out/{name}.png', 'wb').write(adb('exec-out', 'screencap', '-p'))
+    keep(picture(), name)
     seen = ''
     if texts:
         seen = ' | '.join(t for t in ((n.text or n.desc).replace('\n', ' ')[:70] for n in dump(1)) if t)[:900]
-    say(f'[{name}] {seen}')
+    say(f'[{SHOTS[0]:02d}-{name}] {seen}')
 
 
 def alive():
@@ -98,22 +111,83 @@ def alive():
 
 
 def media():
-    out = sh('dumpsys media_session')
-    m = re.search(r'package=' + re.escape(PKG) + r'.*?state=PlaybackState \{state=([^,]+), position=(-?\d+).*?speed=([\d.]+)', out, re.S)
-    return (m.group(1), int(m.group(2)), m.group(3)) if m else None
+    """What the app's media session says: state, place in seconds, speed. None when there is no session."""
+    out = sh('dumpsys media_session; cat /proc/uptime')
+    m = re.search(r'package=' + re.escape(PKG) + r'.*?state=PlaybackState \{state=([^,]+), position=(-?\d+).*?speed=([\d.]+), updated=(\d+)', out, re.S)
+    if not m:
+        return None
+    state = re.sub(r'\D', '', m.group(1))
+    at = int(m.group(2))
+    if state == '3':
+        at += (float(out.strip().split('\n')[-1].split()[0]) * 1000 - int(m.group(4))) * float(m.group(3))
+    return {'2': 'paused', '3': 'playing', '6': 'loading', '1': 'stopped', '7': 'error', '0': 'none'}.get(state, state), at / 1000, float(m.group(3))
+
+
+def follow(secs, every=2.0):
+    out = []
+    end = time.time() + secs
+    while time.time() < end:
+        t = time.time()
+        m = media()
+        out.append(f'{m[0]}@{m[1]:.1f}' + (f'x{m[2]:g}' if m[2] != 1 else '') if m else 'none')
+        time.sleep(max(0, every - (time.time() - t)))
+    say('  playback: ' + '  '.join(out))
+
+
+def control(what):
+    say(f'  stand-in {what}: ' + urllib.request.urlopen('http://127.0.0.1:8899/control?' + what).read().decode())
+
+
+def asked(pattern, since=0):
+    """The requests that went through the proxy and match."""
+    try:
+        return [l for l in open('out/requests.txt').read().split('\n')[since:] if re.search(pattern, l)]
+    except FileNotFoundError:
+        return []
 
 
 def launch():
     sh(f'am start -W -n {PKG}/com.xnotes.MainActivity')
-    time.sleep(2)
+    time.sleep(1.5)
 
 
 STAGES = []
 
 
-def stage(f):
-    STAGES.append(f)
-    return f
+def stage(*parts):
+    def add(f):
+        if PART in parts:
+            STAGES.append(f)
+        return f
+    return add
+
+
+def trust():
+    """Has the emulator trust the proxy, and use it."""
+    pem = os.path.expanduser('~/.mitmproxy/mitmproxy-ca-cert.pem')
+    name = subprocess.run(['openssl', 'x509', '-inform', 'PEM', '-subject_hash_old', '-noout', '-in', pem], capture_output=True, text=True).stdout.split()[0] + '.0'
+    adb('root')
+    time.sleep(3)
+    adb('wait-for-device')
+    adb('push', pem, f'/data/local/tmp/{name}')
+    open('trust.sh', 'w').write(f'''set -e
+SYSTEM=/system/etc/security/cacerts
+APEX=/apex/com.android.conscrypt/cacerts
+mkdir -p /data/local/tmp/ca
+if [ -d $APEX ]; then cp $APEX/* /data/local/tmp/ca/; else cp $SYSTEM/* /data/local/tmp/ca/; fi
+mount -t tmpfs tmpfs $SYSTEM
+cp /data/local/tmp/ca/* /data/local/tmp/{name} $SYSTEM/
+chown root:root $SYSTEM/*
+chmod 644 $SYSTEM/*
+chcon u:object_r:system_file:s0 $SYSTEM/*
+if [ -d $APEX ]; then
+  for p in $(pidof zygote64) $(pidof zygote); do nsenter --mount=/proc/$p/ns/mnt -- /bin/mount --bind $SYSTEM $APEX; done
+fi
+settings put global http_proxy 10.0.2.2:8080
+echo trusted $(ls $SYSTEM | wc -l)
+''')
+    adb('push', 'trust.sh', '/data/local/tmp/trust.sh')
+    say('proxy: ' + sh('id -u; sh /data/local/tmp/trust.sh 2>&1').strip().replace('\n', ' ')[-300:])
 
 
 exec(open('.github/try/stages.py').read())
@@ -123,7 +197,8 @@ for setting in ('window_animation_scale', 'transition_animation_scale'):
     sh(f'settings put global {setting} 0')
 sh('settings put secure show_ime_with_hard_keyboard 0')
 sh('settings put secure immersive_mode_confirmations confirmed')
-sh('logcat -b all -c')
+trust()
+sh('logcat -b all -c; logcat -G 8M')
 say('install: ' + adb('install', '-g', 'apk/Notepad-All-Versions-com.zui.notes.apk', timeout=240).decode(errors='replace').strip()[-200:])
 
 for f in STAGES:
