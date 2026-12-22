@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.xnotes.platform.BackgroundDownloadManager
+import com.xnotes.platform.PullWebSites
 import com.xnotes.platform.DownloadItem
 import com.xnotes.platform.DownloadStatus
 import com.xnotes.platform.GitHubPdfImporter
@@ -106,25 +107,9 @@ private class GitHubState {
     var statusText by mutableStateOf<String?>(null)
 }
 
-private val ALLOWED_BROWSE_HOSTS = listOf("annas-archive.is")
+private fun isAllowedBrowseHost(host: String?): Boolean = PullWebSites.isBrowseHost(host)
 
-private fun isAllowedBrowseHost(host: String?): Boolean {
-    val h = host?.lowercase() ?: return false
-    return ALLOWED_BROWSE_HOSTS.any { allowed -> h == allowed || h.endsWith(".$allowed") }
-}
-
-private fun looksLikeDownloadUrl(url: String): Boolean {
-    val lower = url.lowercase().substringBefore('?')
-    return lower.endsWith(".pdf") ||
-        lower.endsWith(".epub") ||
-        lower.endsWith(".djvu") ||
-        lower.endsWith(".zip") ||
-        lower.contains("/download/") ||
-        lower.contains("/d3/") ||
-        lower.contains("dl.php") ||
-        lower.contains("fast_download") ||
-        lower.contains("slow_download")
-}
+private fun looksLikeDownloadUrl(url: String): Boolean = PullWebSites.looksLikeDownload(url)
 
 /** Hidden section (opened by tapping "Notepad" 3 times) for GitHub PDF import, Pull from Web, and Downloads. */
 @Composable
@@ -215,7 +200,7 @@ internal fun RepoImportPane(
 }
 
 @Composable
-private fun TabChip(
+internal fun TabChip(
     label: String,
     selected: Boolean,
     accent: androidx.compose.ui.graphics.Color,
@@ -606,15 +591,43 @@ private fun PullFromWebTab(
     val onAccentColor = palette.onAccent.toComposeColor()
 
     Column(Modifier.fillMaxSize()) {
-        // Site bar: Anna's Archive | Back
+        // Site bar: the site in use | Sites menu | Back
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            TabChip("Anna's Archive", true, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
+            var sitesOpen by remember { mutableStateOf(false) }
+            val homeHost = remember(ImporterState.webPage) {
+                runCatching { Uri.parse(ImporterState.webPage).host }.getOrNull() ?: "Anna's Archive"
+            }
+            TabChip(homeHost, true, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
                 bannerMsg = null
-                webViewRef?.loadUrl(ANNAS_ARCHIVE_URL)
+                webViewRef?.loadUrl(ImporterState.webPage)
+            }
+            TabChip("Sites ▾", false, accentColor, onAccentColor, textColor, palette.surface.toComposeColor()) {
+                sitesOpen = true
+            }
+            DropdownMenu(expanded = sitesOpen, onDismissRequest = { sitesOpen = false }) {
+                PullWebSites.GROUPS.forEach { group ->
+                    Text(
+                        text = group.name,
+                        color = dimColor,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = 16.dp, top = 6.dp, bottom = 2.dp),
+                    )
+                    group.domains.forEach { domain ->
+                        DropdownMenuItem(
+                            text = { Text(domain, fontSize = 12.5.sp) },
+                            onClick = {
+                                sitesOpen = false
+                                bannerMsg = null
+                                webViewRef?.loadUrl("https://$domain/")
+                            },
+                        )
+                    }
+                }
             }
             Spacer(Modifier.weight(1f))
             IconButton(onClick = { if (webViewRef?.canGoBack() == true) webViewRef?.goBack() }) {
@@ -649,11 +662,8 @@ private fun PullFromWebTab(
                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                             val uri = request?.url ?: return false
                             val urlStr = uri.toString()
-                            if (isAllowedBrowseHost(uri.host)) {
-                                bannerMsg = null
-                                return false
-                            }
-                            // Never block download links/domains: hand them to BackgroundDownloadManager!
+                            // A file is the downloader's wherever it lives, library host or download
+                            // server; Sci-Hub serves a paper straight at its DOI path.
                             if (looksLikeDownloadUrl(urlStr)) {
                                 val cookies = CookieManager.getInstance().getCookie(urlStr)
                                 val ua = view?.settings?.userAgentString
@@ -667,7 +677,11 @@ private fun PullFromWebTab(
                                 onDownloadStarted()
                                 return true
                             }
-                            bannerMsg = "Blocked: only annas-archive.is is allowed."
+                            if (isAllowedBrowseHost(uri.host)) {
+                                bannerMsg = null
+                                return false
+                            }
+                            bannerMsg = PullWebSites.blockedMessage(urlStr)
                             return true
                         }
 
