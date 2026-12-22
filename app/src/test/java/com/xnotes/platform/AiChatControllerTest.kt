@@ -52,4 +52,10 @@ class AiChatControllerTest {
         val chat = listOf(asked("Generate image: a prism"), answered("Generated image for: **a prism**"), asked("What is that?"))
         assertEquals(listOf(listOf(0), listOf(1), listOf(2)), turns(chat))
     }
+
+    @Test
+    fun anAnswerThatReadsLikeARequest_isSent() {
+        val chat = listOf(asked("How do I ask for a picture?"), answered("Generate image: a prism"), asked("Thanks. Why a prism?"))
+        assertEquals(listOf(listOf(0), listOf(1), listOf(2)), turns(chat))
+    }
 }

@@ -32,8 +32,8 @@ class NvidiaHttpException(val code: Int, message: String) : IOException(message)
 internal fun turns(history: List<AiMessage>): List<List<Int>> {
     val out = ArrayList<MutableList<Int>>()
     for (i in history.indices) {
-        val answered = history.getOrNull(i + 1)?.isUser != true
-        if (!answered && asksForPicture(history, i)) continue
+        val unanswered = history[i].isUser && history.getOrNull(i + 1)?.isUser == true
+        if (unanswered && asksForPicture(history, i)) continue
         if (out.isNotEmpty() && history[out.last().first()].isUser == history[i].isUser) out.last() += i else out += mutableListOf(i)
     }
     return out
