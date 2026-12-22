@@ -83,7 +83,8 @@
 
 1. Go to **[Releases](https://github.com/brillaintpala/xnotes-modified/releases)**.
 2. Download **`Notepad-Lite-com.zui.notes.apk`**.
-3. Install on Android 8.0+ (package ID: `com.zui.notes`).
+3. If an older version is installed, uninstall it first: every build is signed with a key of its own, so one does not install over another. Uninstalling deletes the notes kept in **App storage**, so share copies of those to another app before you do.
+4. Install on Android 8.0+ (package ID: `com.zui.notes`).
 
 ---
 
