@@ -221,7 +221,15 @@ internal object StudyTube {
                     status = "Blocked distraction · ${video.title.take(50)}"
                     return@launch
                 }
-                val skipped = (verdict as? StudyGate.Verdict.Unchecked)?.let { "Gate check skipped: ${it.why}" }
+                val unchecked = verdict as? StudyGate.Verdict.Unchecked
+                // A key the gate could not check with is a refused key, not a skipped check: no video.
+                if (unchecked != null &&
+                    (unchecked.why.contains("did not accept") || unchecked.why.contains("no NVIDIA API key"))
+                ) {
+                    status = "Study Tube is off · NVIDIA did not accept this API key"
+                    return@launch
+                }
+                val skipped = unchecked?.let { "Gate check skipped: ${it.why}" }
                 status = "${skipped ?: "Approved"} · Loading video..."
                 TubePlayer.open(app, video, streams.await().getOrThrow())
                 status = "${skipped?.plus(" · ").orEmpty()}Playing · ${video.title.take(50)}"

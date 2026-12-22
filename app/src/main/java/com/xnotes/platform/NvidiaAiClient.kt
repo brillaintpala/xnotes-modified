@@ -191,22 +191,26 @@ object NvidiaAiClient {
     fun supportsReasoning(id: String): Boolean = known?.firstOrNull { it.id == id }?.reasoning ?: NvidiaModels.looksReasoning(id)
 
     /**
-     * Whether NVIDIA accepts the saved key right now: the model list answers with it. A missing,
-     * refused or unreachable key is false — the Study Gate only opens for a verified key.
+     * Whether NVIDIA accepts the saved key right now. A one-token chat probe is the only check that
+     * proves it — the model list answers even for keys it does not take. Just 401/403 say the key
+     * itself was refused; 404 or 429 still prove it was accepted (a model this key may not use, or
+     * a spent quota). A missing or unreachable key is false: the Study Gate opens for verified keys.
      */
     suspend fun verifyKey(context: Context): Boolean = withContext(Dispatchers.IO) {
         val apiKey = getApiKey(context)
         if (apiKey.isEmpty()) return@withContext false
         runCatching {
-            val conn = (URL(MODELS_ENDPOINT).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 15_000
-                readTimeout = 20_000
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("Authorization", "Bearer $apiKey")
-            }
+            val payload = JSONObject()
+                .put("model", getModel(context))
+                .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "hi")))
+                .put("max_tokens", 1)
+                .put("stream", false)
+            val conn = post(CHAT_ENDPOINT, apiKey, "application/json", 20_000)
             try {
-                conn.droppedOnCancel { it.responseCode in 200..299 }
+                conn.droppedOnCancel { c ->
+                    c.send(payload)
+                    c.responseCode !in 401..403
+                }
             } finally {
                 conn.disconnect()
             }
