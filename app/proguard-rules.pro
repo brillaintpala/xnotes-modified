@@ -32,3 +32,18 @@
 -keep class org.mozilla.classfile.ClassFileWriter
 -dontwarn org.mozilla.javascript.tools.**
 -dontwarn java.beans.**
+
+# --- WebView JavaScript bridges (Spotify observer & JEE Mock Exam reader) -----------------------
+-keepattributes JavascriptInterface,*Annotation*
+-keepclassmembers class com.xnotes.ui.SpotifyMediaBridge {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keepclassmembers class com.xnotes.ui.mock.MockExamBridge {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
+# --- Strip verbose/debug logging in release builds ----------------------------------------------
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+}
