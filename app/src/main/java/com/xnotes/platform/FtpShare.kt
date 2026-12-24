@@ -300,20 +300,27 @@ object FtpShare {
         private var input: BufferedReader? = null
         private var output: BufferedWriter? = null
 
-        /** Connects and logs in; null on success, or what went wrong. */
+        /** Connects and logs in; null on success, or what went wrong. A failed try leaves nothing open. */
         fun connect(password: String): String? {
             val socket = runCatching { Socket().apply { connect(java.net.InetSocketAddress(host, port), 8_000); soTimeout = 30_000 } }.getOrNull()
                 ?: return "Could not reach $host:$port — is the share running and are both phones on the same Wi-Fi?"
             ctrl = socket
             input = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.ISO_8859_1))
             output = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.ISO_8859_1))
-            val hello = readReply() ?: return "The other device answered nothing"
-            if (hello.first != 220) return "The other device answered: ${hello.second}"
-            val user = command("USER $USER") ?: return "The connection was lost"
-            if (user.first != 331 && user.first != 230) return "The other device refused the login: ${user.second}"
+            fun fail(why: String): String {
+                runCatching { socket.close() }
+                ctrl = null
+                input = null
+                output = null
+                return why
+            }
+            val hello = readReply() ?: return fail("The other device answered nothing")
+            if (hello.first != 220) return fail("The other device answered: ${hello.second}")
+            val user = command("USER $USER") ?: return fail("The connection was lost")
+            if (user.first != 331 && user.first != 230) return fail("The other device refused the login: ${user.second}")
             if (user.first == 331) {
-                val pass = command("PASS $password") ?: return "The connection was lost"
-                if (pass.first != 230) return "The password was not accepted — it is shown on the sender's screen"
+                val pass = command("PASS $password") ?: return fail("The connection was lost")
+                if (pass.first != 230) return fail("The password was not accepted — it is shown on the sender's screen")
             }
             command("TYPE I")
             return null

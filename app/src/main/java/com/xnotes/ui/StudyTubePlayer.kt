@@ -454,6 +454,9 @@ internal fun StudyTubePlayer(fullscreen: Boolean) {
                                             menu = null
                                         }
                                     }
+                                    if (!TubeMp4.possible(streams) && !TubeDownloads.videoPossible(streams) && !TubeDownloads.audioPossible(streams)) {
+                                        PillChoice("Nothing of this video can be downloaded", false) { menu = null }
+                                    }
                                 }
                             }
                         }
