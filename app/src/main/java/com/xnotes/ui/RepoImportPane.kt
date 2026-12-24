@@ -66,10 +66,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.xnotes.platform.BackgroundDownloadManager
 import com.xnotes.platform.PullWebSites
+import com.xnotes.platform.DeviceFiles
 import com.xnotes.platform.DownloadItem
 import com.xnotes.platform.DownloadStatus
 import com.xnotes.platform.GitHubPdfImporter
 import com.xnotes.platform.RepoPdfListing
+import com.xnotes.tube.TubePlayer
 import com.xnotes.ui.icons.XnotesIcons
 import com.xnotes.ui.theme.LocalPalette
 import com.xnotes.ui.theme.toComposeColor
@@ -781,7 +783,7 @@ private fun DownloadsTab(
 
         if (downloads.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("No downloads yet. Pull PDFs from GitHub or Web.", color = dimColor, fontSize = 14.sp)
+                Text("No downloads yet. Whatever you download — PDFs, videos, soundtracks, anything — shows here while it runs and after.", color = dimColor, fontSize = 14.sp)
             }
         } else {
             LazyColumn(
@@ -811,8 +813,10 @@ private fun DownloadsTab(
                                 val subtitle = when (item.status) {
                                     DownloadStatus.QUEUED -> "Queued…"
                                     DownloadStatus.DOWNLOADING -> {
-                                        val pct = item.progress?.let { "${(it * 100).toInt()}%" } ?: ""
-                                        "Downloading $pct (${formatBytes(item.bytesDownloaded)})"
+                                        val pct = item.progress?.let { " ${(it * 100).toInt()}%" } ?: ""
+                                        val size = if (item.bytesDownloaded > 0) " (${formatBytes(item.bytesDownloaded)})" else ""
+                                        // A download done elsewhere in the app says what it is busy with itself.
+                                        item.stage?.let { "$it$pct$size" } ?: "Downloading$pct$size"
                                     }
                                     DownloadStatus.DONE -> if (item.imported) "Done · Imported (${formatBytes(item.bytesDownloaded)})" else "Done (${formatBytes(item.bytesDownloaded)})"
                                     DownloadStatus.FAILED -> "Failed: ${item.error ?: "error"}"
@@ -855,25 +859,37 @@ private fun DownloadsTab(
                                     Spacer(Modifier.width(6.dp))
                                     Text("Rename", color = textColor, fontSize = 12.sp)
                                 }
-                                Button(
-                                    onClick = {
-                                        val f = item.file
-                                        if (!item.pdf) {
-                                            editor.message = "Only a PDF can become a note, and ${item.fileName} is not one."
-                                        } else if (f != null && f.exists()) {
-                                            if (editor.browseRoot == null) editor.useInternalStorage()
-                                            editor.requestImports(
-                                                listOf(PendingImport(f.nameWithoutExtension, Uri.fromFile(f).toString(), downloadId = item.id))
-                                            )
-                                            onImported()
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(8.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccentColor),
-                                ) {
-                                    Icon(XnotesIcons.importDoc, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Import to Notepad", fontSize = 12.sp)
+                                // A video plays right here, in the built-in player.
+                                if (DeviceFiles.videoFile(item.fileName)) {
+                                    OutlinedButton(
+                                        onClick = { item.file?.let { TubePlayer.openLocal(context, it) } },
+                                        shape = RoundedCornerShape(8.dp),
+                                    ) {
+                                        Icon(XnotesIcons.play, contentDescription = null, tint = accentColor, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Play", color = accentColor, fontSize = 12.sp)
+                                    }
+                                }
+                                // Only a PDF becomes a note, so only a PDF is offered the import.
+                                if (item.pdf) {
+                                    Button(
+                                        onClick = {
+                                            val f = item.file
+                                            if (f != null && f.exists()) {
+                                                if (editor.browseRoot == null) editor.useInternalStorage()
+                                                editor.requestImports(
+                                                    listOf(PendingImport(f.nameWithoutExtension, Uri.fromFile(f).toString(), downloadId = item.id))
+                                                )
+                                                onImported()
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccentColor),
+                                    ) {
+                                        Icon(XnotesIcons.importDoc, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Import to Notepad", fontSize = 12.sp)
+                                    }
                                 }
                             }
                         }

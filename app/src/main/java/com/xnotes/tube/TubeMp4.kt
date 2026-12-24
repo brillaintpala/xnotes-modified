@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.antonkarpenko.ffmpegkit.FFmpegKit
 import com.antonkarpenko.ffmpegkit.ReturnCode
+import com.xnotes.platform.BackgroundDownloadManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
@@ -45,18 +46,26 @@ object TubeMp4 {
         val app = context.applicationContext
         busy = true
         status = "Preparing the download…"
+        // It is listed in the Downloads section like every other download, live, from this moment.
+        val id = BackgroundDownloadManager.beginExternal(app, "${safeName(video.title)}.mp4", "Preparing…")
         scope.launch {
             try {
-                run(app, video, streams)
+                run(app, video, streams, id)
             } catch (e: Exception) {
-                status = "The download failed: ${e.message ?: "something went wrong"}"
+                if (BackgroundDownloadManager.externalGone(id)) {
+                    status = "The download was cancelled."
+                } else {
+                    val why = e.message ?: "something went wrong"
+                    status = "The download failed: $why"
+                    BackgroundDownloadManager.finishExternal(app, id, null, why)
+                }
             } finally {
                 busy = false
             }
         }
     }
 
-    private suspend fun run(app: Context, video: TubeVideo, streams: TubeStreams) {
+    private suspend fun run(app: Context, video: TubeVideo, streams: TubeStreams, id: String) {
         val dir = com.xnotes.platform.FtpShare.receiveDir()
         val out = unique(dir, "${safeName(video.title)}.mp4")
         // The best picture at or under 1080p: past that a lesson gains little and costs plenty.
@@ -65,33 +74,71 @@ object TubeMp4 {
         val sound = streams.sounds.filter { it.codec.startsWith("mp4a") }.maxByOrNull { it.bitrate }
             ?: streams.sounds.maxByOrNull { it.bitrate }
 
+        /** Says what it is doing, in the player and in the Downloads section alike. */
+        fun stage(what: String) {
+            status = what
+            BackgroundDownloadManager.updateExternal(app, id, 0L, -1L, what)
+        }
+
+        /** Gone from the Downloads list means it was cancelled there: stop, and take nothing with us. */
+        fun cancelled(): Boolean = BackgroundDownloadManager.externalGone(id)
+
+        if (cancelled()) {
+            status = "The download was cancelled."
+            return
+        }
         if (picture == null || sound == null) {
             // Nothing to join: the one file YouTube keeps whole is taken as it is.
-            status = "Downloading the video…"
-            withContext(Dispatchers.IO) { whole(streams, out) }
-            status = "Saved ${out.name} in Downloads/Xnotes"
+            stage("Downloading the video…")
+            withContext(Dispatchers.IO) { whole(app, streams, out, id) }
+            finish(app, id, out)
             return
         }
 
         val videoPart = File(app.cacheDir, "mp4-part-video")
         val soundPart = File(app.cacheDir, "mp4-part-audio")
-        status = "Downloading picture (${picture.height}p)…"
-        withContext(Dispatchers.IO) { fetch(picture.url, videoPart) }
-        status = "Downloading sound…"
-        withContext(Dispatchers.IO) { fetch(sound.url, soundPart) }
-        status = "FFmpeg is joining picture and sound…"
-        val joined = withContext(Dispatchers.IO) {
-            ffmpegJoin(videoPart, soundPart, out) || mediaMuxerJoin(videoPart, soundPart, out)
+        try {
+            stage("Downloading picture (${picture.height}p)…")
+            withContext(Dispatchers.IO) { fetch(app, id, picture.url, videoPart) }
+            if (cancelled()) {
+                videoPart.delete()
+                status = "The download was cancelled."
+                return
+            }
+            stage("Downloading sound…")
+            withContext(Dispatchers.IO) { fetch(app, id, sound.url, soundPart) }
+            if (cancelled()) {
+                videoPart.delete()
+                soundPart.delete()
+                status = "The download was cancelled."
+                return
+            }
+            stage("FFmpeg is joining picture and sound…")
+            val joined = withContext(Dispatchers.IO) {
+                ffmpegJoin(videoPart, soundPart, out) || mediaMuxerJoin(videoPart, soundPart, out)
+            }
+            if (!joined) {
+                // Neither would join these two; the whole file YouTube keeps is the next best thing.
+                runCatching { out.delete() }
+                stage("The parts would not join — saving YouTube's ready-made file instead…")
+                withContext(Dispatchers.IO) { whole(app, streams, out, id) }
+            }
+        } finally {
+            videoPart.delete()
+            soundPart.delete()
         }
-        videoPart.delete()
-        soundPart.delete()
-        if (!joined) {
-            // Neither would join these two; the whole file YouTube keeps is the next best thing.
+        finish(app, id, out)
+    }
+
+    /** The end of it: the file in the Downloads section and in the player's own line. */
+    private fun finish(app: Context, id: String, out: File) {
+        if (BackgroundDownloadManager.externalGone(id)) {
             runCatching { out.delete() }
-            status = "The parts would not join — saving YouTube's ready-made file instead…"
-            withContext(Dispatchers.IO) { whole(streams, out) }
+            status = "The download was cancelled."
+            return
         }
         status = "Saved ${out.name} in Downloads/Xnotes"
+        BackgroundDownloadManager.finishExternal(app, id, out, null)
     }
 
     /** The real FFmpeg joining the two parts, stream for stream, into one MP4. */
@@ -162,18 +209,31 @@ object TubeMp4 {
         }
     }
 
-    private fun whole(streams: TubeStreams, out: File) {
+    private fun whole(app: Context, streams: TubeStreams, out: File, id: String) {
         val url = streams.whole ?: throw TubeException("This video has no file to download.")
-        fetch(url, out)
+        fetch(app, id, url, out)
     }
 
-    /** Fetches [url] into [to], as Study Tube fetches everything: with its own user agent. */
-    private fun fetch(url: String, to: File) {
+    /** Fetches [url] into [to], as Study Tube fetches everything: with its own user agent, reporting how far it got. */
+    private fun fetch(app: Context, id: String, url: String, to: File) {
         val conn = URL(url).openConnection()
         conn.connectTimeout = 20_000
         conn.readTimeout = 60_000
         conn.setRequestProperty("User-Agent", TubeDownloader.USER_AGENT)
-        conn.getInputStream().use { source -> to.outputStream().use { source.copyTo(it) } }
+        val total = conn.contentLengthLong
+        conn.getInputStream().use { source ->
+            to.outputStream().use { sink ->
+                val buffer = ByteArray(256 * 1024)
+                var done = 0L
+                while (true) {
+                    val read = source.read(buffer)
+                    if (read < 0) break
+                    sink.write(buffer, 0, read)
+                    done += read
+                    BackgroundDownloadManager.updateExternal(app, id, done, total, null)
+                }
+            }
+        }
     }
 
     private fun unique(dir: File, name: String): File {

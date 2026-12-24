@@ -40,6 +40,8 @@ data class DownloadItem(
     val imported: Boolean = false,
     /** Whether the file turned out to be a PDF, whatever it is called; anything else cannot become a note. */
     val pdf: Boolean = false,
+    /** What a download done elsewhere in the app is busy with right now, in words for the list. */
+    val stage: String? = null,
 ) {
     val progress: Float?
         get() = if (totalBytes > 0L) (bytesDownloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
@@ -103,6 +105,59 @@ object BackgroundDownloadManager {
             _items.update { list -> list + found.filter { old -> list.none { it.file == old.file } } }
         }
     }
+
+    // --- downloads done elsewhere in the app, listed here with their status like any other ---
+
+    /**
+     * Lists a download something else is running — a Study Tube video being joined into an MP4,
+     * say — so the Downloads section shows it live and the notification counts it. Returns the id
+     * it reports by.
+     */
+    fun beginExternal(context: Context, fileName: String, stage: String? = null): String {
+        val app = context.applicationContext
+        val id = UUID.randomUUID().toString()
+        val item = DownloadItem(
+            id = id,
+            fileName = sanitizeFileName(fileName),
+            url = "",
+            status = DownloadStatus.DOWNLOADING,
+            stage = stage,
+        )
+        _items.update { listOf(item) + it }
+        syncService(app)
+        return id
+    }
+
+    /**
+     * How far an externally-run download has got, and what it is doing right now. A null [stage]
+     * keeps the words it had, so plain progress ticks do not wipe them out.
+     */
+    fun updateExternal(context: Context, id: String, bytesDownloaded: Long, totalBytes: Long, stage: String?) {
+        updateItem(id) { it.copy(bytesDownloaded = bytesDownloaded, totalBytes = totalBytes, stage = stage ?: it.stage) }
+        val now = System.currentTimeMillis()
+        if (now - noticedAt >= NOTICE_MS) syncService(context.applicationContext)
+    }
+
+    /** An externally-run download is over: its file, or why it failed. */
+    fun finishExternal(context: Context, id: String, file: File?, error: String?) {
+        val f = file?.takeIf { it.exists() }
+        updateItem(id) {
+            it.copy(
+                fileName = f?.name ?: it.fileName,
+                status = if (f != null) DownloadStatus.DONE else DownloadStatus.FAILED,
+                bytesDownloaded = f?.length() ?: it.bytesDownloaded,
+                totalBytes = f?.length() ?: it.totalBytes,
+                file = f,
+                pdf = f != null && isPdf(f),
+                error = if (f != null) null else (error ?: "Download failed"),
+                stage = null,
+            )
+        }
+        syncService(context.applicationContext)
+    }
+
+    /** Whether an externally-run download was taken off the list — which means it should stop too. */
+    fun externalGone(id: String): Boolean = _items.value.none { it.id == id }
 
     fun enqueueUrl(
         context: Context,
@@ -300,14 +355,23 @@ object BackgroundDownloadManager {
         syncService(context.applicationContext)
     }
 
-    /** Takes everything that has ended off the list, and the files with it: nothing else leads to them. */
+    /**
+     * Takes everything that has ended off the list. Files the app downloaded itself go with it —
+     * nothing else leads to them — but a file living outside the app's own directory, a video in
+     * Downloads/Xnotes among them, is left where it is: the user can see that one elsewhere too.
+     */
     fun clearCompleted(context: Context) {
+        val app = context.applicationContext
         val (running, ended) = _items.value.partition { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING }
         val gone = ended.mapTo(HashSet()) { it.id }
         _items.update { list -> list.filterNot { it.id in gone } }
-        ended.forEach { it.file?.delete() }
+        val own = downloadsDir(app).absolutePath
+        ended.forEach { item ->
+            val f = item.file ?: return@forEach
+            if (f.parentFile?.absolutePath == own) f.delete()
+        }
         saveImported(context)
-        if (running.isEmpty()) syncService(context.applicationContext)
+        if (running.isEmpty()) syncService(app)
     }
 
     private fun updateItem(id: String, transform: (DownloadItem) -> DownloadItem) {
