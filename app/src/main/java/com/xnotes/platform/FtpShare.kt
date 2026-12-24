@@ -80,7 +80,7 @@ object FtpShare {
      * files and taking any file sent back, which lands in the receive directory. One flat directory
      * — there is nothing to navigate, only the files on offer.
      */
-    private class Server(
+    internal class Server(
         private val port: Int,
         files: List<File>,
         private val uploadDir: File,
