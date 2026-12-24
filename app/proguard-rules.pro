@@ -32,6 +32,7 @@
 -keep class org.mozilla.classfile.ClassFileWriter
 -dontwarn org.mozilla.javascript.tools.**
 -dontwarn java.beans.**
+-dontwarn jdk.dynalink.**
 
 # --- WebView JavaScript bridges (Spotify observer & JEE Mock Exam reader) -----------------------
 -keepattributes JavascriptInterface,*Annotation*
