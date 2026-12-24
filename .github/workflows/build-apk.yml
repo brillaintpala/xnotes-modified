@@ -74,15 +74,18 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v0.9.24-notepad-lite"
+          TAG="v0.9.25-notepad-lite"
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$TAG" Notepad-Lite-com.zui.notes.apk \
             --target "${{ github.sha }}" \
-            --title "Notepad Lite (com.zui.notes) v0.9.24" \
+            --title "Notepad Lite (com.zui.notes) v0.9.25" \
             --notes "Optimized **Notepad Lite** release APK (\`com.zui.notes\`, \`arm64-v8a\` + \`armeabi-v7a\`):
           - **Study Tube rebuilt into the app** on NewPipe's extractor: search videos, playlists and channels, AI Study Gate, and a small window that plays over your notes, in the background and with the screen off
           - **Player**: quality and soundtrack choice, \`0.5x\`–\`2.0x\` speed, translated subtitles and dubbing, Fit/Fill/Zoom, Loop, Lock, and sponsor skipping
           - **NVIDIA AI Assistant**: model picker with search, withdrawn models replaced and models your account cannot use answered by stand-ins, a chat that stays above the keyboard, and answers that are kept when the connection breaks
+          - **Wi-Fi share** — send files straight to another device on the same Wi-Fi over FTP, no hotspot and no internet: the sender runs a small server on its phone and the receiver connects from this app or any FTP app. It is in the explorer's menu, as **Wi-Fi share**
+          - **Continue watching** — Study Tube's home now shows the videos you have begun, with how far each got; one tap carries it on from there, and a finished video leaves the row
+          - **Find in document** — on a phone the search button now opens a find bar floating over the note: type, and every match is tinted on the pages with previous/next between them and a count of where you stand. It searches the words of imported PDFs too
           - **Download any YouTube video** from the player: the video file with sound, or the soundtrack alone — it lands in the Downloads tab and the file explorer like any other file
           - **Built-in video player** for the device's own videos: New → Videos in the explorer, or the Videos button in the file explorer's sheet — same picture, same controls, same small window over your notes
           - **Player additions**: a sleep timer, and A–B repeat to drill one part of a lesson
@@ -102,11 +105,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v0.9.24-notepad-all-versions"
+          TAG="v0.9.25-notepad-all-versions"
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$TAG" Notepad-All-Versions-com.zui.notes.apk \
             --target "${{ github.sha }}" \
-            --title "Notepad All Versions (com.zui.notes) v0.9.24" \
+            --title "Notepad All Versions (com.zui.notes) v0.9.25" \
             --notes "Universal **All-Versions** release APK (\`com.zui.notes\`) supporting all PDFium-compatible Android ABIs (\`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`, Android 8.0–16):
           - **Study Tube rebuilt into the app** on NewPipe's extractor, with AI Study Gate, translated subtitles, dubbing, sponsor skipping, and a small window that plays over your notes and in the background
           - **Built-in file explorer**, every open-slum.org library in Pull from Web, an in-app camera on Open Camera's capture path, and Study Tube gated on an NVIDIA API key

@@ -174,6 +174,7 @@ object TubePlayer {
         soundtracks = streams.languages
         setLoop(false)
         clearRepeatRange()
+        if (!local) TubeHistory.touch(video, AudioPositions.get(key(video)).toLong())
         start(AudioPositions.get(key(video)).toLong())
         // Not before: a pause notes down the place reached, which until here is the last video's.
         player.playWhenReady = !hidden
@@ -582,7 +583,14 @@ object TubePlayer {
         val player = exo ?: return
         if (live) return
         val at = player.currentPosition
-        AudioPositions.put(key(video), if (ended || durationMs > 0 && at > durationMs - NEAR_END_MS) 0 else at.toInt())
+        val finished = ended || durationMs > 0 && at > durationMs - NEAR_END_MS
+        AudioPositions.put(key(video), if (finished) 0 else at.toInt())
+        // The Continue watching row: where this video stands, gone from it once it is over.
+        when {
+            video.id.startsWith("local/") -> Unit
+            finished -> TubeHistory.forget(video.id)
+            at > 3_000 -> TubeHistory.touch(video, at)
+        }
     }
 
     private fun key(video: TubeVideo) = if (video.id.startsWith("local/")) video.id else "youtube/${video.id}"

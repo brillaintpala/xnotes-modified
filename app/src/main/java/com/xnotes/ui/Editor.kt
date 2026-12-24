@@ -3712,6 +3712,28 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         }
     }
 
+    // --- the find bar floating over the document (the phone's search-in-document) ---
+
+    /** Whether the find bar is up over the note. */
+    var findBarOpen by mutableStateOf(false)
+        private set
+
+    /** Opens the find bar with its field focused; the same search the side panel runs is behind it. */
+    fun openFindBar() {
+        findBarOpen = true
+        searchFocusTick++
+        openSearchSession()
+    }
+
+    fun closeFindBar() {
+        findBarOpen = false
+        if (!searchOpen) closeSearchSession()
+    }
+
+    fun toggleFindBar() {
+        if (findBarOpen) closeFindBar() else openFindBar()
+    }
+
     // --- search (the side panel's Search tab) ---
 
     var searchQuery by mutableStateOf("")
@@ -3784,6 +3806,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         searchResults = null
         searchCurrent = null
         searchKeep = null
+        findBarOpen = false
         searchTints.show(null, null)
     }
 

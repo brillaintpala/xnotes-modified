@@ -405,6 +405,7 @@ private fun EditorScreen(
     // Backstage is the root of the stack; the editor is pushed on top only when a note is open
     // (editor.noteOpen). Every launch starts on backstage.
     var backstageView by remember { mutableStateOf(com.xnotes.ui.BackstageView.HOME) }
+    var ftpShare by remember { mutableStateOf(false) }
     var showShareChooser by remember { mutableStateOf(false) }
     var guardAction by remember { mutableStateOf<GuardRequest?>(null) }
     var pendingAfterSave by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -1143,6 +1144,7 @@ private fun EditorScreen(
                 onOpenVideos = {
                     devicePick = com.xnotes.ui.DevicePick.Import(onPicked = {}, videosFirst = true)
                 },
+                onFtpShare = { ftpShare = true },
                 onOpenFile = { uri -> openTreeFile(uri) },
                 onPickRoot = { pickRootLauncher.launch(null) },
                 // A PDF is shared as the file it is; only a note or a canvas has a second form to offer.
@@ -1447,6 +1449,10 @@ private fun EditorScreen(
                 com.xnotes.tube.TubePlayer.openLocal(context, file)
             },
         )
+    }
+
+    if (ftpShare) {
+        com.xnotes.ui.FtpShareSheet(onDismiss = { ftpShare = false })
     }
     cameraFor?.let { pane ->
         com.xnotes.ui.AiCameraOverlay(
@@ -2100,6 +2106,8 @@ private fun EditorPane(
                             com.xnotes.ui.FlowTableMenu(editor)
                             com.xnotes.ui.TableChrome(editor)
                             ZoomPill(editor)
+                            // Find in document: the floating bar, over the page and out of the way.
+                            com.xnotes.ui.FindBar(editor, Modifier.align(Alignment.TopCenter))
                         }
                     }
                     // The panel follows the toolbar: floating beside a floating bar, docked beside a docked one.

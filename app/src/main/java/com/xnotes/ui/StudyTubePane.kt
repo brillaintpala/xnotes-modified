@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -394,6 +396,8 @@ internal fun StudyTubeTab(covered: Boolean) {
 
         Spacer(Modifier.height(8.dp))
 
+        LaunchedEffect(Unit) { com.xnotes.tube.TubeHistory.init(context) }
+
         if (listing?.title != null) {
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { StudyTube.back() }.padding(vertical = 5.dp),
@@ -413,9 +417,37 @@ internal fun StudyTubeTab(covered: Boolean) {
 
         // Quick topic chips when empty
         if (listing == null && !StudyTube.searching) {
+            Column(Modifier.fillMaxSize()) {
+                // The videos already begun, newest first: one tap carries each on from where it stopped.
+                val continueWatching = com.xnotes.tube.TubeHistory.entries
+                if (continueWatching.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Continue watching", color = textColor, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Text(
+                            "Clear",
+                            color = dimColor,
+                            fontSize = 11.5.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { com.xnotes.tube.TubeHistory.clear() }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        items(continueWatching, key = { it.video.id }) { entry ->
+                            ContinueCard(entry, onOpen = { StudyTube.watch(context, entry.video) })
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .weight(1f)
                     .clip(RoundedCornerShape(12.dp))
                     .background(cardBg)
                     .padding(20.dp),
@@ -441,6 +473,7 @@ internal fun StudyTubeTab(covered: Boolean) {
                     }
                 }
             }
+            }
         } else if (listing != null) {
             val nearEnd by remember(listing) {
                 derivedStateOf { (listing.scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= listing.items.size - 5 }
@@ -461,6 +494,65 @@ internal fun StudyTubeTab(covered: Boolean) {
                 }
             }
         }
+    }
+}
+
+/** One video of the Continue watching row: its picture, how far it got, and a way to drop it. */
+@Composable
+private fun ContinueCard(entry: com.xnotes.tube.TubeHistory.Entry, onOpen: () -> Unit) {
+    val palette = LocalPalette.current
+    val video = entry.video
+    Column(
+        modifier = Modifier
+            .width(150.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.surface.toComposeColor())
+            .border(1.dp, palette.border.toComposeColor(), RoundedCornerShape(10.dp))
+            .clickable(onClick = onOpen)
+            .padding(6.dp),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(84.dp)
+                .clip(RoundedCornerShape(8.dp)),
+        ) {
+            StudyThumbnail(video.thumbnail, Modifier.fillMaxSize())
+            // Watched this far: a thin line along the bottom of the picture.
+            val fraction = if (video.seconds > 0) (entry.positionMs / 1000f / video.seconds).coerceIn(0f, 1f) else 0f
+            if (fraction > 0f) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth(fraction)
+                        .height(3.dp)
+                        .background(NEWPIPE_RED),
+                )
+            }
+            Text(
+                "✕",
+                color = Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .clickable { com.xnotes.tube.TubeHistory.forget(video.id) }
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+            )
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(video.title, color = palette.text.toComposeColor(), fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 14.sp)
+        val left = if (video.seconds > 0) com.xnotes.tube.TubeText.clock(((video.seconds * 1000 - entry.positionMs) / 1000).coerceAtLeast(0)) else null
+        Text(
+            com.xnotes.tube.TubeText.line(video.channel, left?.let { "$it left" }),
+            color = palette.textDim.toComposeColor(),
+            fontSize = 10.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

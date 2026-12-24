@@ -51,5 +51,9 @@ class JsonStore(private val file: File) {
         /** Page counts and PDF flags the explorer read from notes, under the private config directory. */
         fun docMeta(context: Context): JsonStore =
             JsonStore(File(File(context.filesDir, "config"), "doc_meta.json"))
+
+        /** The videos Study Tube has been watching, under the private config directory. */
+        fun tubeHistory(context: Context): JsonStore =
+            JsonStore(File(File(context.filesDir, "config"), "tube_history.json"))
     }
 }
