@@ -74,16 +74,18 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v0.9.29-notepad-lite"
+          TAG="v0.9.30-notepad-lite"
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
           set -o pipefail
           gh release create "$TAG" Notepad-Lite-com.zui.notes.apk \
             --target "${{ github.sha }}" \
-            --title "Notepad Lite (com.zui.notes) v0.9.29" \
+            --title "Notepad Lite (com.zui.notes) v0.9.30" \
             --notes "Optimized **Notepad Lite** release APK (\`com.zui.notes\`, \`arm64-v8a\` + \`armeabi-v7a\`):
           - **Study Tube rebuilt into the app** on NewPipe's extractor: search videos, playlists and channels, AI Study Gate, and a small window that plays over your notes, in the background and with the screen off
           - **Player**: quality and soundtrack choice, \`0.5x\`–\`2.0x\` speed, translated subtitles and dubbing, Fit/Fill/Zoom, Loop, Lock, and sponsor skipping
           - **NVIDIA AI Assistant**: model picker with search, withdrawn models replaced and models your account cannot use answered by stand-ins, a chat that stays above the keyboard, and answers that are kept when the connection breaks
+          - **Wi-Fi share truly works now**: starting the share now actually shows the address and password on the sending phone — the screen updates the moment the server starts, and both tabs show where to find them. The Receive side says step by step where the address and password come from, and the sheet scrolls above the keyboard so the fields are never hidden. Five wrong passwords end a connection, so the 4-digit code cannot be guessed forever
+          - **The NVIDIA key stays on the device**: it is excluded from cloud backups and device-to-device transfers — a new phone gets it only when you type it in yourself
           - **The key is accepted when it is good**: the check no longer calls a good key refused when the picked model is one the account may not use — the probe asks another model before judging, retries when the network hiccups, and says exactly what NVIDIA answered. A pasted key with quotes or \"Bearer \" around it is cleaned too
           - **Deleting a download is destructive again**: clearing the list deletes the downloaded files, videos included, as the delete dialog always said it would
           - **The Downloads section shows every download live** — videos, MP4 joins, soundtracks, anything, not only PDFs: what each one is busy with, its progress, and a finished video can be played right from the list with the built-in player. Cancelling one from the list truly cancels it
@@ -116,11 +118,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v0.9.29-notepad-all-versions"
+          TAG="v0.9.30-notepad-all-versions"
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$TAG" Notepad-All-Versions-com.zui.notes.apk \
             --target "${{ github.sha }}" \
-            --title "Notepad All Versions (com.zui.notes) v0.9.29" \
+            --title "Notepad All Versions (com.zui.notes) v0.9.30" \
             --notes "Universal **All-Versions** release APK (\`com.zui.notes\`) supporting all PDFium-compatible Android ABIs (\`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`, Android 8.0–16):
           - **Study Tube rebuilt into the app** on NewPipe's extractor, with AI Study Gate, translated subtitles, dubbing, sponsor skipping, and a small window that plays over your notes and in the background
           - **Built-in file explorer**, every open-slum.org library in Pull from Web, an in-app camera on Open Camera's capture path, and Study Tube gated on an NVIDIA API key

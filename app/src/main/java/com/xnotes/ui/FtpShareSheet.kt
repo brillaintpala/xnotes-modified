@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -16,6 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -25,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -91,6 +95,8 @@ internal fun FtpShareSheet(onDismiss: () -> Unit) {
                 .background(palette.surface.toComposeColor())
                 .border(1.dp, palette.border.toComposeColor(), RoundedCornerShape(20.dp))
                 .clickable(enabled = false) {}
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(18.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -160,7 +166,8 @@ private fun SendSide(
     val palette = LocalPalette.current
     val files = pendingSend
     var note by remember { mutableStateOf<String?>(null) }
-    val running = FtpShare.running
+    // A plain local copy, so the null check below can smart-cast it.
+    val running = FtpShare.running.collectAsState().value
     if (running == null) {
         Text(
             if (files.isEmpty()) "Add the files to hand out, then start the share." else "${files.size} file(s) ready to hand out.",
@@ -273,9 +280,42 @@ private fun ReceiveSide(
     var client by remember { mutableStateOf<FtpShare.Client?>(null) }
     val remote = remember { mutableStateListOf<FtpShare.RemoteFile>() }
     val progress = remember { mutableStateMapOf<String, String>() }
+    // If this phone is the one sharing, say so here too — the address and password must be
+    // visible wherever the user happens to be looking.
+    val runningHere by FtpShare.running.collectAsState()
     DisposableEffect(Unit) { onDispose { client?.let { c -> Thread { runCatching { c.quit() } }.start() } } }
 
-    Text("Type the address shown on the sending device, and its password.", color = dim, fontSize = 12.5.sp, lineHeight = 17.sp)
+    runningHere?.let { sharing ->
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(accent.copy(alpha = 0.10f))
+                .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                .padding(12.dp),
+        ) {
+            Text("This phone is sharing. On the other phone, type:", color = dim, fontSize = 11.5.sp)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                sharing.address?.let { "$it:${sharing.port}" } ?: "This phone is not on Wi-Fi",
+                color = text,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+            )
+            Text("user: ${FtpShare.USER}   ·   password: ${sharing.password}", color = text, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+        }
+        Spacer(Modifier.height(10.dp))
+    }
+
+    Text(
+        "Where the address and password come from: on the SENDING phone open Xnotes → ＋ → Wi-Fi share → " +
+            "Send files → pick the files → Start share. That screen shows an address like 192.168.1.5:2121 " +
+            "and a 4-digit password. Type both here — or into any FTP app — while both phones are on the same Wi-Fi.",
+        color = dim,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+    )
     Spacer(Modifier.height(8.dp))
     OutlinedTextField(
         value = address,

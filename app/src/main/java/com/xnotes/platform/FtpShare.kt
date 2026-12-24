@@ -10,6 +10,9 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -62,9 +65,13 @@ object FtpShare {
         internal var server: Server? = null
     }
 
-    /** The share now running, or null. Kept here so it outlives the sheet that started it. */
-    var running: Running? = null
-        private set
+    /**
+     * The share now running, or null, as state the screen can watch — the moment a share starts or
+     * stops, everything showing it updates. (A plain var here meant the sender's screen never
+     * redrew after "Start share", and the address and password were never shown.)
+     */
+    private val _running = MutableStateFlow<Running?>(null)
+    val running: StateFlow<Running?> = _running.asStateFlow()
 
     /** Starts handing [files] out over Wi-Fi; null when the port could not be taken. */
     fun start(files: List<File>): Running? {
@@ -74,13 +81,13 @@ object FtpShare {
         if (!server.start()) return null
         val r = Running(wifiAddress(), PORT, password, files.filter { it.isFile })
         r.server = server
-        running = r
+        _running.value = r
         return r
     }
 
     fun stop() {
-        running?.server?.shutdown()
-        running = null
+        _running.value?.server?.shutdown()
+        _running.value = null
     }
 
     // ---------- the sending side: a small, real FTP server ----------
@@ -145,6 +152,7 @@ object FtpShare {
             }
             reply(220, "Xnotes Wi-Fi share")
             var loggedIn = false
+            var wrongPasswords = 0
             var line: String? = input.readLine()
             while (line != null && alive) {
                 val cmd = line.substringBefore(' ').uppercase(Locale.ROOT)
@@ -161,7 +169,13 @@ object FtpShare {
                         loggedIn = true
                         reply(230, "Logged in")
                     } else {
+                        wrongPasswords++
                         reply(530, "That is not the password on the sender's screen")
+                        // Four digits can be guessed given endless tries: five wrong ones end the visit.
+                        if (wrongPasswords >= 5) {
+                            reply(421, "Too many wrong passwords")
+                            break
+                        }
                     }
                     "SYST" -> reply(215, "UNIX Type: L8")
                     "FEAT" -> {
