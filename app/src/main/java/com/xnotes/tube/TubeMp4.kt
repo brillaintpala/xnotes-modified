@@ -1,6 +1,10 @@
 package com.xnotes.tube
 
 import android.content.Context
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -16,9 +20,9 @@ import java.net.URL
 /**
  * The way yt-dlp takes a video: the best picture and the best sound fetched apart, then joined
  * into one MP4 by FFmpeg itself. The extractor here is this app's own (NewPipe's library, the
- * same job yt-dlp's extractors do) and the join is the real FFmpeg — the result is one ordinary
- * MP4 at the best quality there is, saved in Downloads/Xnotes where the explorer and every other
- * app can see it.
+ * same job yt-dlp's extractors do) and the join is the real FFmpeg — and if FFmpeg ever will not,
+ * Android's own muxer does the same join. The result is one ordinary MP4 at the best quality
+ * there is, saved in Downloads/Xnotes where the explorer and every other app can see it.
  */
 object TubeMp4 {
 
@@ -64,7 +68,7 @@ object TubeMp4 {
         if (picture == null || sound == null) {
             // Nothing to join: the one file YouTube keeps whole is taken as it is.
             status = "Downloading the video…"
-            whole(streams, out)
+            withContext(Dispatchers.IO) { whole(streams, out) }
             status = "Saved ${out.name} in Downloads/Xnotes"
             return
         }
@@ -77,21 +81,88 @@ object TubeMp4 {
         withContext(Dispatchers.IO) { fetch(sound.url, soundPart) }
         status = "FFmpeg is joining picture and sound…"
         val joined = withContext(Dispatchers.IO) {
-            val command = "-y -i \"${videoPart.absolutePath}\" -i \"${soundPart.absolutePath}\" -c copy -movflags +faststart \"${out.absolutePath}\""
-            ReturnCode.isSuccess(FFmpegKit.execute(command).returnCode)
+            ffmpegJoin(videoPart, soundPart, out) || mediaMuxerJoin(videoPart, soundPart, out)
         }
         videoPart.delete()
         soundPart.delete()
         if (!joined) {
-            // These two would not join; the whole file YouTube keeps is the next best thing.
+            // Neither would join these two; the whole file YouTube keeps is the next best thing.
             runCatching { out.delete() }
             status = "The parts would not join — saving YouTube's ready-made file instead…"
-            whole(streams, out)
+            withContext(Dispatchers.IO) { whole(streams, out) }
         }
         status = "Saved ${out.name} in Downloads/Xnotes"
     }
 
-    private suspend fun whole(streams: TubeStreams, out: File) = withContext(Dispatchers.IO) {
+    /** The real FFmpeg joining the two parts, stream for stream, into one MP4. */
+    private fun ffmpegJoin(video: File, audio: File, out: File): Boolean = runCatching {
+        val command = "-y -i \"${video.absolutePath}\" -i \"${audio.absolutePath}\" -c copy -movflags +faststart \"${out.absolutePath}\""
+        ReturnCode.isSuccess(FFmpegKit.execute(command).returnCode)
+    }.getOrDefault(false)
+
+    /**
+     * Android's own join, the same job without FFmpeg: every sample of both files copied into one
+     * MP4, interleaved by time. This is what runs if FFmpeg ever will not.
+     */
+    private fun mediaMuxerJoin(video: File, audio: File, out: File): Boolean {
+        runCatching { out.delete() }
+        var muxer: MediaMuxer? = null
+        val picture = MediaExtractor()
+        val sound = MediaExtractor()
+        return try {
+            picture.setDataSource(video.absolutePath)
+            sound.setDataSource(audio.absolutePath)
+            muxer = MediaMuxer(out.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            fun track(extractor: MediaExtractor, kind: String): Int {
+                for (i in 0 until extractor.trackCount) {
+                    val format = extractor.getTrackFormat(i)
+                    val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                    if (mime.startsWith(kind)) {
+                        extractor.selectTrack(i)
+                        return muxer.addTrack(format)
+                    }
+                }
+                return -1
+            }
+            val videoTrack = track(picture, "video/")
+            val audioTrack = track(sound, "audio/")
+            if (videoTrack < 0 || audioTrack < 0) return false
+            muxer.start()
+            val buffer = java.nio.ByteBuffer.allocate(1 shl 20)
+            val info = MediaCodec.BufferInfo()
+            var pictureDone = false
+            var soundDone = false
+            while (!pictureDone || !soundDone) {
+                val atPicture = if (pictureDone) Long.MAX_VALUE else picture.sampleTime
+                val atSound = if (soundDone) Long.MAX_VALUE else sound.sampleTime
+                val next = if (!pictureDone && atPicture <= atSound) picture to videoTrack else sound to audioTrack
+                val extractor = next.first
+                info.offset = 0
+                info.size = extractor.readSampleData(buffer, 0)
+                if (info.size < 0) {
+                    if (extractor === picture) pictureDone = true else soundDone = true
+                    continue
+                }
+                info.presentationTimeUs = extractor.sampleTime
+                info.flags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                muxer.writeSampleData(next.second, buffer, info)
+                if (!extractor.advance()) {
+                    if (extractor === picture) pictureDone = true else soundDone = true
+                }
+            }
+            muxer.stop()
+            true
+        } catch (e: Exception) {
+            runCatching { out.delete() }
+            false
+        } finally {
+            runCatching { picture.release() }
+            runCatching { sound.release() }
+            runCatching { muxer?.release() }
+        }
+    }
+
+    private fun whole(streams: TubeStreams, out: File) {
         val url = streams.whole ?: throw TubeException("This video has no file to download.")
         fetch(url, out)
     }
