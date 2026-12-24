@@ -85,6 +85,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.PopupProperties
 import com.xnotes.tube.CaptionLanguage
 import com.xnotes.tube.TubeCaptions
+import com.xnotes.tube.TubeDownloads
 import com.xnotes.tube.TubeFit
 import com.xnotes.tube.TubePlace
 import com.xnotes.tube.TubePlayer
@@ -120,7 +121,7 @@ private var windowDown by mutableFloatStateOf(0.6f)
 /** Something shown over the picture for a moment: [level] draws a bar with it. */
 private class Hud(val text: String, val level: Float? = null)
 
-private enum class PlayerMenu { SPEED, QUALITY, CAPTIONS, SOUNDTRACK }
+private enum class PlayerMenu { SPEED, QUALITY, CAPTIONS, SOUNDTRACK, DOWNLOAD, SLEEP }
 
 private tailrec fun Context.activity(): Activity? = when (this) {
     is Activity -> this
@@ -415,6 +416,59 @@ internal fun StudyTubePlayer(fullscreen: Boolean) {
                         TubePlayer.fit = all[(TubePlayer.fit.ordinal + 1) % all.size]
                     }
                     StudyPill(if (TubePlayer.looping) "Loop: On" else "Loop") { TubePlayer.setLoop(!TubePlayer.looping) }
+                    StudyPill(
+                        when {
+                            TubePlayer.repeatB != null -> "A–B: On"
+                            TubePlayer.repeatA != null -> "A set…"
+                            else -> "A–B"
+                        },
+                    ) { TubePlayer.markRepeatPoint() }
+                    if (!TubePlayer.local) {
+                        Box {
+                            StudyPill("Download") { menu = PlayerMenu.DOWNLOAD }
+                            PillMenu(menu == PlayerMenu.DOWNLOAD, fullscreen, onClose = { menu = null }) {
+                                val streams = TubePlayer.streams
+                                val video = TubePlayer.video
+                                if (video != null && streams != null) {
+                                    if (TubeDownloads.videoPossible(streams)) {
+                                        PillChoice("Video file", false) {
+                                            TubeDownloads.downloadVideo(context, video, streams)
+                                            TubePlayer.notice = "Downloading the video…"
+                                            menu = null
+                                        }
+                                    }
+                                    if (TubeDownloads.audioPossible(streams)) {
+                                        PillChoice("Soundtrack (m4a)", false) {
+                                            TubeDownloads.downloadAudio(context, video, streams)
+                                            TubePlayer.notice = "Downloading the soundtrack…"
+                                            menu = null
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Box {
+                        StudyPill(
+                            TubePlayer.sleepUntil?.let { until ->
+                                val left = ((until - android.os.SystemClock.elapsedRealtime()) / 60_000L).toInt() + 1
+                                "Sleep: ${left}m"
+                            } ?: "Sleep",
+                        ) { menu = PlayerMenu.SLEEP }
+                        PillMenu(menu == PlayerMenu.SLEEP, fullscreen, onClose = { menu = null }) {
+                            listOf(15, 30, 45, 60).forEach { minutes ->
+                                PillChoice("$minutes minutes", false) {
+                                    TubePlayer.setSleep(minutes)
+                                    TubePlayer.notice = "Pausing in $minutes minutes"
+                                    menu = null
+                                }
+                            }
+                            PillChoice("Off", false) {
+                                TubePlayer.setSleep(null)
+                                menu = null
+                            }
+                        }
+                    }
                     StudyPill("Lock") {
                         TubePlayer.locked = true
                         showControls = false

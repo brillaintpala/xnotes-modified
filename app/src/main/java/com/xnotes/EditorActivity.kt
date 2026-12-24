@@ -1140,6 +1140,9 @@ private fun EditorScreen(
                         }
                     }
                 },
+                onOpenVideos = {
+                    devicePick = com.xnotes.ui.DevicePick.Import(onPicked = {}, videosFirst = true)
+                },
                 onOpenFile = { uri -> openTreeFile(uri) },
                 onPickRoot = { pickRootLauncher.launch(null) },
                 // A PDF is shared as the file it is; only a note or a canvas has a second form to offer.
@@ -1436,7 +1439,14 @@ private fun EditorScreen(
     // level so import and export work from the backstage and the secret menu too — not only over an
     // open note. (Inside the panes' own box they never appeared where the file menus are used.)
     devicePick?.let { pick ->
-        com.xnotes.ui.DeviceFilesSheet(pick, onDismiss = { devicePick = null })
+        com.xnotes.ui.DeviceFilesSheet(
+            pick,
+            onDismiss = { devicePick = null },
+            onPlayVideo = { file ->
+                devicePick = null
+                com.xnotes.tube.TubePlayer.openLocal(context, file)
+            },
+        )
     }
     cameraFor?.let { pane ->
         com.xnotes.ui.AiCameraOverlay(

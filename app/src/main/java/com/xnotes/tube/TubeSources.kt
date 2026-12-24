@@ -68,6 +68,8 @@ internal object TubeSources {
 
     private fun request(spec: DataSpec, ranged: Boolean): DataSpec {
         val url = spec.uri.toString()
+        // A file on this device is fetched as it is: no request numbers, no ranges, no POST body.
+        if (!url.startsWith("http")) return spec
         val agent = if (YoutubeParsingHelper.isVisionOsStreamingUrl(url)) YoutubeParsingHelper.getVisionOsUserAgent(null) else TubeDownloader.USER_AGENT
         val numbered = "$url&rn=${requests.getAndIncrement()}"
         val out = spec.buildUpon()

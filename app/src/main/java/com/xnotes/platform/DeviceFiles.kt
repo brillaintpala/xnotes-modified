@@ -85,4 +85,12 @@ object DeviceFiles {
         val lower = name.lowercase()
         return lower.endsWith(".pdf") || lower.endsWith(".xnote")
     }
+
+    /** Whether [name] is a video the built-in player can play. */
+    fun videoFile(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower.endsWith(".mp4") || lower.endsWith(".m4v") || lower.endsWith(".mkv") ||
+            lower.endsWith(".webm") || lower.endsWith(".avi") || lower.endsWith(".mov") ||
+            lower.endsWith(".3gp") || lower.endsWith(".ts")
+    }
 }

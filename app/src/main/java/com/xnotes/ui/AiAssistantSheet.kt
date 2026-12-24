@@ -236,13 +236,21 @@ fun AiAssistantSheet(
         AiChatController.startFreshWithPrompt(context, promptText, request.image)
     }
 
-    var shownChat by remember { mutableStateOf<String?>(null) }
+    // A question brings the list down to it. An answer that has just finished is left exactly
+    // where it is being read — it must never jump back to its start under the reader.
     LaunchedEffect(chatState.sessionId, chatState.messages.size) {
         val last = chatState.messages.lastIndex
-        // An answer that is complete does not go back to its start under someone reading along.
-        val reading = shownChat == chatState.sessionId && listState.firstVisibleItemIndex == last && !chatState.messages[last].isUser
-        shownChat = chatState.sessionId
-        if (last >= 0 && !reading) listState.animateScrollToItem(last)
+        if (last >= 0 && chatState.messages[last].isUser) listState.animateScrollToItem(last)
+    }
+    // While the answer grows, the view follows it down — unless the reader has gone up to read.
+    LaunchedEffect(chatState.isResponding, chatState.answerContent.length / 400) {
+        if (chatState.isResponding && !listState.isScrollInProgress) {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            if (info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 2) {
+                listState.animateScrollToItem(info.totalItemsCount - 1, scrollOffset = Int.MAX_VALUE)
+            }
+        }
     }
 
     BackHandler {

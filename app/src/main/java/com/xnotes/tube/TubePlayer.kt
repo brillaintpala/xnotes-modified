@@ -117,6 +117,16 @@ object TubePlayer {
     var skipping by mutableStateOf(true)
         private set
 
+    /** Elapsed-realtime moment the sleep timer pauses the video at, or null while it is off. */
+    var sleepUntil by mutableStateOf<Long?>(null)
+        private set
+
+    /** A–B repeat: the two ends chosen, in ms. Both set means the video loops between them. */
+    var repeatA by mutableStateOf<Long?>(null)
+        private set
+    var repeatB by mutableStateOf<Long?>(null)
+        private set
+
     /** Something the player did by itself, to be told in passing. */
     var notice by mutableStateOf<String?>(null)
 
@@ -160,6 +170,7 @@ object TubePlayer {
         qualities = streams.qualities
         soundtracks = streams.languages
         setLoop(false)
+        clearRepeatRange()
         start(AudioPositions.get(key(video)).toLong())
         // Not before: a pause notes down the place reached, which until here is the last video's.
         player.playWhenReady = !hidden
@@ -168,10 +179,41 @@ object TubePlayer {
         startService()
     }
 
+    /**
+     * Plays a video file from this device in the same player: no gate, no YouTube — the same
+     * picture, the same controls, the same small window over the notes.
+     */
+    fun openLocal(context: Context, file: java.io.File) {
+        val uri = android.net.Uri.fromFile(file)
+        val video = TubeVideo(
+            id = "local/${file.absolutePath}",
+            url = uri.toString(),
+            title = file.nameWithoutExtension,
+            channel = "On this device",
+            seconds = 0L,
+            live = false,
+            detail = com.xnotes.platform.DeviceFiles.sizeLabel(file.length()),
+            thumbnail = null,
+        )
+        val streams = TubeStreams(
+            pictures = emptyList(),
+            sounds = emptyList(),
+            hls = null,
+            whole = uri.toString(),
+            captions = emptyList(),
+            durationMs = 0L,
+            live = false,
+        )
+        open(context, video, streams)
+    }
+
+    /** Whether what plays is a file on this device rather than something from YouTube. */
+    val local: Boolean get() = video?.id?.startsWith("local/") == true
+
     /** Has SponsorBlock say where this video's adverts are. It is asked once, and not at all while they are to be played. */
     private fun findAdverts() {
         val video = video ?: return
-        if (!skipping || advertsOf === video) return
+        if (!skipping || advertsOf === video || local) return
         advertsOf = video
         scope.launch {
             val found = SponsorSegments.of(video.id)
@@ -229,7 +271,7 @@ object TubePlayer {
         val choices = player.trackSelectionParameters.buildUpon()
             .setMinVideoSize(sizes?.minWidth ?: 0, sizes?.minHeight ?: 0)
             .setMaxVideoSize(sizes?.maxWidth ?: Int.MAX_VALUE, sizes?.maxHeight ?: Int.MAX_VALUE)
-            .setPreferredVideoMimeType(if (plain) MimeTypes.VIDEO_H264 else null)
+            .setPreferredVideoMimeType(MimeTypes.VIDEO_H264)
             .setPreferredAudioLanguage(soundtrack.ifEmpty { null })
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, hidden)
         // More lines than the screen has are only given when they are asked for.
@@ -271,9 +313,45 @@ object TubePlayer {
         exo?.setPlaybackSpeed(speed ?: this.speed)
     }
 
+    /**
+     * Whether the video starts again when it ends. The player's own repeat-one mode is not used:
+     * with the hand-built DASH presentation it overshoots the end and freezes on the last frame,
+     * so the loop is an ordinary seek back to the start when the end arrives.
+     */
+    /** The sleep timer: pause the video after [minutes], or [null] to turn it off. */
+    fun setSleep(minutes: Int?) {
+        sleepUntil = minutes?.let { android.os.SystemClock.elapsedRealtime() + it * 60_000L }
+    }
+
+    /**
+     * A–B repeat, the way lessons are drilled: the first call takes the moment heard as A, the
+     * second as B and starts looping between them, the third turns it off.
+     */
+    fun markRepeatPoint() {
+        val at = positionMs
+        when {
+            repeatA == null -> repeatA = at
+            repeatB == null && at > (repeatA ?: 0L) -> repeatB = at
+            else -> {
+                repeatA = null
+                repeatB = null
+            }
+        }
+        notice = when {
+            repeatA == null -> "A–B repeat off"
+            repeatB == null -> "A set · play to the end of the part and tap again"
+            else -> "Repeating between the two points"
+        }
+    }
+
+    fun clearRepeatRange() {
+        repeatA = null
+        repeatB = null
+    }
+
     fun setLoop(on: Boolean) {
         looping = on
-        exo?.repeatMode = if (on) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        exo?.repeatMode = Player.REPEAT_MODE_OFF
     }
 
     fun pickQuality(quality: Int) {
@@ -299,8 +377,13 @@ object TubePlayer {
         exo?.volume = if (on) DUCKED else 1f
     }
 
+    /** The view the picture is in, so re-compositions do not re-attach what is attached already. */
+    private var attached: View? = null
+
     /** Shows the picture in [view], a surface or a texture, in place of wherever it was. */
     fun attach(view: View) {
+        if (attached === view) return
+        attached = view
         when (view) {
             is SurfaceView -> exo?.setVideoSurfaceView(view)
             is TextureView -> exo?.setVideoTextureView(view)
@@ -309,6 +392,7 @@ object TubePlayer {
 
     /** [view] is going; if the picture has moved on to another already, that one keeps it. */
     fun detach(view: View) {
+        if (attached === view) attached = null
         when (view) {
             is SurfaceView -> exo?.clearVideoSurfaceView(view)
             is TextureView -> exo?.clearVideoTextureView(view)
@@ -343,6 +427,8 @@ object TubePlayer {
         ended = false
         error = null
         notice = null
+        sleepUntil = null
+        clearRepeatRange()
         fullscreen = false
         locked = false
         app?.let { it.stopService(Intent(it, TubeService::class.java)) }
@@ -406,6 +492,11 @@ object TubePlayer {
             val state = player.playbackState
             playing = player.playWhenReady && (state == Player.STATE_READY || state == Player.STATE_BUFFERING)
             ended = state == Player.STATE_ENDED
+            // The loop point: seek to the start and play again, which repeat-one would not do here.
+            if (ended && looping && !live && player.duration > 0) {
+                player.seekTo(0)
+                player.play()
+            }
             live = player.isCurrentMediaItemLive
             if (player.duration != C.TIME_UNSET) durationMs = player.duration
             // While fresh addresses are fetched the player stands idle, but the wait is not over.
@@ -456,6 +547,18 @@ object TubePlayer {
                     TubeCaptions.tick(at, speed, aloud = true)
                     player.videoFormat?.let { shown -> shownQuality = streams?.pictures?.firstOrNull { it.id == shown.id }?.quality ?: shown.height }
                     if (skipping) skipAdvert(at)
+                    // A–B repeat: round the two chosen points for as long as they are both set.
+                    val a = repeatA
+                    val b = repeatB
+                    if (a != null && b != null && b > a && at >= b - 150) seekTo(a)
+                    // The sleep timer: pause when its moment comes, and say so.
+                    sleepUntil?.let { until ->
+                        if (android.os.SystemClock.elapsedRealtime() >= until) {
+                            sleepUntil = null
+                            pause()
+                            notice = "Sleep timer ended"
+                        }
+                    }
                     delay(TICK_MS)
                 }
             }
@@ -479,7 +582,7 @@ object TubePlayer {
         AudioPositions.put(key(video), if (ended || durationMs > 0 && at > durationMs - NEAR_END_MS) 0 else at.toInt())
     }
 
-    private fun key(video: TubeVideo) = "youtube/${video.id}"
+    private fun key(video: TubeVideo) = if (video.id.startsWith("local/")) video.id else "youtube/${video.id}"
 
     internal fun prefs(context: Context): SharedPreferences = context.getSharedPreferences("study_tube", Context.MODE_PRIVATE)
 

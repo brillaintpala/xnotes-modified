@@ -51,8 +51,8 @@ internal sealed interface DevicePick {
     /** Save a file of this name; [onPicked] receives the destination as a uri string. */
     data class Save(val name: String, val onPicked: (String) -> Unit) : DevicePick
 
-    /** Bring files in as notes; [onPicked] receives the chosen files. */
-    data class Import(val onPicked: (List<File>) -> Unit) : DevicePick
+    /** Bring files in as notes; [onPicked] receives the chosen files. [videosFirst] opens in video mode. */
+    data class Import(val onPicked: (List<File>) -> Unit, val videosFirst: Boolean = false) : DevicePick
 }
 
 /**
@@ -61,7 +61,12 @@ internal sealed interface DevicePick {
  * picker; the rows are the same half-surface cards as the rest of the app's overlays.
  */
 @Composable
-internal fun DeviceFilesSheet(pick: DevicePick, onDismiss: () -> Unit) {
+internal fun DeviceFilesSheet(
+    pick: DevicePick,
+    onDismiss: () -> Unit,
+    /** Plays a video file from this device; when set, the sheet offers its Videos mode. */
+    onPlayVideo: ((File) -> Unit)? = null,
+) {
     val context = LocalContext.current
     val palette = LocalPalette.current
     val text = palette.text.toComposeColor()
@@ -77,6 +82,7 @@ internal fun DeviceFilesSheet(pick: DevicePick, onDismiss: () -> Unit) {
     var canBrowse by remember { mutableStateOf(DeviceFiles.canBrowse(context)) }
     var root by remember { mutableStateOf(appRoot) }
     var current by remember { mutableStateOf(appRoot) }
+    var videosOnly by remember { mutableStateOf((pick as? DevicePick.Import)?.videosFirst == true && onPlayVideo != null) }
     var entries by remember { mutableStateOf(emptyList<DeviceEntry>()) }
     val selected = remember { mutableStateListOf<File>() }
     val grantedHere = remember { mutableStateOf(false) }
@@ -89,6 +95,8 @@ internal fun DeviceFilesSheet(pick: DevicePick, onDismiss: () -> Unit) {
     LaunchedEffect(current, canBrowse) {
         entries = withContext(Dispatchers.IO) { DeviceFiles.list(current) }
     }
+
+    val shownEntries = if (videosOnly) entries.filter { it.isDir || DeviceFiles.videoFile(it.name) } else entries
 
     fun openRoot(target: File) {
         root = target
@@ -140,11 +148,19 @@ internal fun DeviceFilesSheet(pick: DevicePick, onDismiss: () -> Unit) {
                     // Roots
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TabChip(
-                            "App storage", root == appRoot, accent, onAccent, text, palette.surface.toComposeColor(),
-                        ) { openRoot(appRoot) }
+                            "App storage", root == appRoot && !videosOnly, accent, onAccent, text, palette.surface.toComposeColor(),
+                        ) { videosOnly = false; openRoot(appRoot) }
                         TabChip(
-                            "Shared storage", root == sharedRoot, accent, onAccent, text, palette.surface.toComposeColor(),
-                        ) { openRoot(sharedRoot) }
+                            "Shared storage", root == sharedRoot && !videosOnly, accent, onAccent, text, palette.surface.toComposeColor(),
+                        ) { videosOnly = false; openRoot(sharedRoot) }
+                        if (onPlayVideo != null) {
+                            TabChip(
+                                "Videos", videosOnly, accent, onAccent, text, palette.surface.toComposeColor(),
+                            ) {
+                                videosOnly = true
+                                openRoot(if (canBrowse) sharedRoot else appRoot)
+                            }
+                        }
                     }
 
                     // Path and up
@@ -218,10 +234,12 @@ internal fun DeviceFilesSheet(pick: DevicePick, onDismiss: () -> Unit) {
                         }
                     } else {
                         LazyColumn(Modifier.weight(1f)) {
-                            items(entries, key = { it.file.absolutePath }) { entry ->
+                            items(shownEntries, key = { it.file.absolutePath }) { entry ->
                                 EntryRow(
                                     entry = entry,
                                     pick = pick,
+                                    videosOnly = videosOnly,
+                                    onPlayVideo = onPlayVideo,
                                     selected = entry.file in selected,
                                     accent = accent,
                                     text = text,
@@ -237,10 +255,10 @@ internal fun DeviceFilesSheet(pick: DevicePick, onDismiss: () -> Unit) {
                                     },
                                 )
                             }
-                            if (entries.isEmpty()) {
+                            if (shownEntries.isEmpty()) {
                                 item {
                                     Text(
-                                        "This folder is empty.",
+                                        if (videosOnly) "No videos here. Open Shared storage and find one." else "This folder is empty.",
                                         color = faint,
                                         fontSize = 12.sp,
                                         modifier = Modifier.fillMaxWidth().padding(vertical = 30.dp),
@@ -263,6 +281,7 @@ internal fun DeviceFilesSheet(pick: DevicePick, onDismiss: () -> Unit) {
                         is DevicePick.Save -> root != sharedRoot || canBrowse
                         is DevicePick.Import -> selected.isNotEmpty()
                     }
+                    if (videosOnly) return@Column
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = if (enabled) accent else palette.disabled.toComposeColor(),
@@ -306,6 +325,8 @@ internal fun DeviceFilesSheet(pick: DevicePick, onDismiss: () -> Unit) {
 private fun EntryRow(
     entry: DeviceEntry,
     pick: DevicePick,
+    videosOnly: Boolean,
+    onPlayVideo: ((File) -> Unit)?,
     selected: Boolean,
     accent: Color,
     text: Color,
@@ -314,7 +335,8 @@ private fun EntryRow(
     onToggle: () -> Unit,
     onOpen: () -> Unit,
 ) {
-    val canImport = entry.isDir || (pick is DevicePick.Import && DeviceFiles.importable(entry.name))
+    val playable = !entry.isDir && onPlayVideo != null && DeviceFiles.videoFile(entry.name)
+    val canImport = entry.isDir || playable || (pick is DevicePick.Import && DeviceFiles.importable(entry.name))
     Row(
         Modifier
             .fillMaxWidth()
@@ -323,6 +345,7 @@ private fun EntryRow(
             .clickable(enabled = canImport || entry.isDir) {
                 when {
                     entry.isDir -> onOpen()
+                    playable -> onPlayVideo!!.invoke(entry.file)
                     pick is DevicePick.Import -> onToggle()
                 }
             }
@@ -330,10 +353,15 @@ private fun EntryRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            if (entry.isDir) XnotesIcons.folder else XnotesIcons.file,
+            when {
+                entry.isDir -> XnotesIcons.folder
+                playable -> XnotesIcons.play
+                else -> XnotesIcons.file
+            },
             contentDescription = null,
             tint = when {
                 entry.isDir -> accent
+                playable -> accent
                 canImport -> dim
                 else -> faint
             },
@@ -357,7 +385,9 @@ private fun EntryRow(
                 )
             }
         }
-        if (pick is DevicePick.Import && !entry.isDir && DeviceFiles.importable(entry.name) && selected) {
+        if (playable) {
+            Text("Play", color = accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        } else if (pick is DevicePick.Import && !entry.isDir && DeviceFiles.importable(entry.name) && selected) {
             Icon(
                 XnotesIcons.checkboxItem,
                 contentDescription = "Selected",
