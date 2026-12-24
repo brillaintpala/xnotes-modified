@@ -59,6 +59,9 @@ object TubePlayer {
 
     private var streams: TubeStreams? = null
 
+    /** What the video on screen is being played from. */
+    val playing: TubeStreams? get() = streams
+
     /** The adverts of this video still to be skipped, and the video they were asked for. */
     private var adverts: List<LongRange> = emptyList()
     private var advertsOf: TubeVideo? = null

@@ -52,7 +52,7 @@ internal sealed interface DevicePick {
     data class Save(val name: String, val onPicked: (String) -> Unit) : DevicePick
 
     /** Bring files in as notes; [onPicked] receives the chosen files. [videosFirst] opens in video mode. */
-    data class Import(val onPicked: (List<File>) -> Unit, val videosFirst: Boolean = false) : DevicePick
+    data class Import(val videosFirst: Boolean = false, val onPicked: (List<File>) -> Unit) : DevicePick
 }
 
 /**

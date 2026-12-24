@@ -427,7 +427,7 @@ internal fun StudyTubePlayer(fullscreen: Boolean) {
                         Box {
                             StudyPill("Download") { menu = PlayerMenu.DOWNLOAD }
                             PillMenu(menu == PlayerMenu.DOWNLOAD, fullscreen, onClose = { menu = null }) {
-                                val streams = TubePlayer.streams
+                                val streams = TubePlayer.playing
                                 val video = TubePlayer.video
                                 if (video != null && streams != null) {
                                     if (TubeDownloads.videoPossible(streams)) {
