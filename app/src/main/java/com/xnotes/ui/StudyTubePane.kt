@@ -215,7 +215,10 @@ internal object StudyTube {
         scope.launch {
             try {
                 if (!keyVerified(app)) {
-                    status = "Study Tube is off · NVIDIA did not accept this API key"
+                    status = when {
+                        keyRefused -> "Study Tube is off · NVIDIA refused this API key — check it in the AI settings"
+                        else -> "Study Tube is off · ${keyTrouble ?: "the key could not be checked"} — it plays only once NVIDIA confirms the key"
+                    }
                     return@launch
                 }
                 val verdict = StudyGate.judge(app, video)
@@ -248,14 +251,46 @@ internal object StudyTube {
     /** The key the last verification passed with; the check is redone whenever the key changes. */
     private var verifiedKey: String? = null
 
-    /** Whether the saved key is one NVIDIA accepts — checked once per key, as the gate demands. */
+    /** Why the last key check did not pass, and whether NVIDIA refused the key itself. */
+    private var keyTrouble: String? = null
+    private var keyRefused = false
+
+    /** The last key trouble in words, for the screen that says Study Tube is off. */
+    val keyTroubleForPane: String? get() = keyTrouble
+
+    /**
+     * Whether the saved key is one NVIDIA accepts — checked once per key, as the gate demands.
+     * A model this account may not use is no verdict on the key: the probe asks another before
+     * anything is concluded, so a good key is never turned away over the wrong model.
+     */
     suspend fun keyVerified(context: Context): Boolean {
         val key = com.xnotes.platform.NvidiaAiClient.getApiKey(context)
-        if (key.isBlank()) return false
+        if (key.isBlank()) {
+            keyTrouble = "no NVIDIA API key is set"
+            keyRefused = false
+            return false
+        }
         if (key == verifiedKey) return true
-        val ok = com.xnotes.platform.NvidiaAiClient.verifyKey(context)
-        verifiedKey = if (ok) key else null
-        return ok
+        return when (val check = com.xnotes.platform.NvidiaAiClient.checkKey(context)) {
+            com.xnotes.platform.NvidiaAiClient.KeyCheck.Accepted -> {
+                verifiedKey = key
+                keyTrouble = null
+                keyRefused = false
+                true
+            }
+            com.xnotes.platform.NvidiaAiClient.KeyCheck.Refused -> {
+                verifiedKey = null
+                keyTrouble = "NVIDIA refused this API key"
+                keyRefused = true
+                false
+            }
+            is com.xnotes.platform.NvidiaAiClient.KeyCheck.Unchecked -> {
+                verifiedKey = null
+                keyTrouble = check.why
+                keyRefused = false
+                false
+            }
+        }
     }
 
     private const val READY = "Study Gate always active · Search lectures to begin"
@@ -307,6 +342,10 @@ internal fun StudyTubeTab(covered: Boolean) {
                     color = dimColor,
                     fontSize = 12.5.sp,
                 )
+                com.xnotes.tube.StudyTube.keyTroubleForPane?.let { why ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(why, color = dimColor.copy(alpha = 0.8f), fontSize = 12.sp)
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "Add or fix the key in the AI chat's model settings to turn Study Tube on.",

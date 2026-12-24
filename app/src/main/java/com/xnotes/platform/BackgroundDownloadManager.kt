@@ -356,20 +356,16 @@ object BackgroundDownloadManager {
     }
 
     /**
-     * Takes everything that has ended off the list. Files the app downloaded itself go with it —
-     * nothing else leads to them — but a file living outside the app's own directory, a video in
-     * Downloads/Xnotes among them, is left where it is: the user can see that one elsewhere too.
+     * Takes everything that has ended off the list, and the downloaded files with it, videos
+     * included — deleting a download here is meant to destroy the file, wherever it was saved.
+     * Notes already made from a download keep their pages; only the file goes.
      */
     fun clearCompleted(context: Context) {
         val app = context.applicationContext
         val (running, ended) = _items.value.partition { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING }
         val gone = ended.mapTo(HashSet()) { it.id }
         _items.update { list -> list.filterNot { it.id in gone } }
-        val own = downloadsDir(app).absolutePath
-        ended.forEach { item ->
-            val f = item.file ?: return@forEach
-            if (f.parentFile?.absolutePath == own) f.delete()
-        }
+        ended.forEach { it.file?.delete() }
         saveImported(context)
         if (running.isEmpty()) syncService(app)
     }

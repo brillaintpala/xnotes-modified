@@ -105,8 +105,12 @@ object NvidiaAiClient {
     fun getApiKey(context: Context): String =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_API, "").orEmpty().trim()
 
+    /** The same cleaning the saved key gets: no quotes around it, no "Bearer " in front of it. */
+    private fun cleanKey(key: String): String =
+        key.trim().removeSurrounding("\"").removeSurrounding("'").removePrefix("Bearer ").removePrefix("bearer ").trim()
+
     fun setApiKey(context: Context, key: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_API, key.trim()).apply()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_API, cleanKey(key)).apply()
     }
 
     fun getModel(context: Context): String = savedModel(context, KEY_MODEL, DEFAULT_TEXT_MODEL)
@@ -190,32 +194,93 @@ object NvidiaAiClient {
 
     fun supportsReasoning(id: String): Boolean = known?.firstOrNull { it.id == id }?.reasoning ?: NvidiaModels.looksReasoning(id)
 
+    /** What NVIDIA says about the saved key. */
+    sealed interface KeyCheck {
+        /** NVIDIA answered with it: the key is good. */
+        data object Accepted : KeyCheck
+
+        /** NVIDIA refused the key itself (401): it is wrong, cut short, or withdrawn. */
+        data object Refused : KeyCheck
+
+        /** The key was not refused, but this is not the moment to call it good either. */
+        class Unchecked(val why: String) : KeyCheck
+    }
+
+    /** What one probe of one model says about the key. */
+    private sealed interface Probe {
+        /** The chat went through — or only the quota was spent. The key is good. */
+        data object Good : Probe
+
+        /** NVIDIA refused the key itself. */
+        data object BadKey : Probe
+
+        /** The key got through, but this model is not one this account may use. */
+        data object NoModel : Probe
+
+        /** NVIDIA could not be asked properly. */
+        class Trouble(val why: String) : Probe
+    }
+
+    private fun probe(apiKey: String, model: String): Probe = runCatching {
+        val payload = JSONObject()
+            .put("model", model)
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "hi")))
+            .put("max_tokens", 1)
+            .put("stream", false)
+        val conn = post(CHAT_ENDPOINT, apiKey, "application/json", 20_000)
+        try {
+            conn.droppedOnCancel { c ->
+                c.send(payload)
+                when (c.responseCode) {
+                    in 200..299 -> Probe.Good
+                    401 -> Probe.BadKey
+                    403, 404, 410 -> Probe.NoModel
+                    429 -> Probe.Good // authenticated; only the quota is spent
+                    else -> Probe.Trouble("NVIDIA answered HTTP ${c.responseCode}")
+                }
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrElse { Probe.Trouble("NVIDIA could not be reached") }
+
     /**
      * Whether NVIDIA accepts the saved key right now. A one-token chat probe is the only check that
-     * proves it — the model list answers even for keys it does not take. Just 401/403 say the key
-     * itself was refused; 404 or 429 still prove it was accepted (a model this key may not use, or
-     * a spent quota). A missing or unreachable key is false: the Study Gate opens for verified keys.
+     * proves it — the model list answers even for keys it does not take. Only 401 says the key
+     * itself was refused. A model this account may not use (403/404/410) is no verdict on the key
+     * at all — the probe asks another model before anything is concluded — and 429 proves it was
+     * accepted, quota spent or not. A missing or unreachable key is not accepted either, but it is
+     * said in its own words: the Study Gate opens only for keys NVIDIA confirmed.
      */
-    suspend fun verifyKey(context: Context): Boolean = withContext(Dispatchers.IO) {
+    suspend fun checkKey(context: Context): KeyCheck = withContext(Dispatchers.IO) {
         val apiKey = getApiKey(context)
-        if (apiKey.isEmpty()) return@withContext false
-        runCatching {
-            val payload = JSONObject()
-                .put("model", getModel(context))
-                .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "hi")))
-                .put("max_tokens", 1)
-                .put("stream", false)
-            val conn = post(CHAT_ENDPOINT, apiKey, "application/json", 20_000)
-            try {
-                conn.droppedOnCancel { c ->
-                    c.send(payload)
-                    c.responseCode !in 401..403
+        if (apiKey.isEmpty()) return@withContext KeyCheck.Unchecked("no NVIDIA API key is set")
+        // The picked model first, then the app's own default: a key that may not use the picked
+        // one is still a good key, and must not be called refused over it.
+        val models = listOf(getModel(context), DEFAULT_TEXT_MODEL).distinct().filter { it.isNotBlank() }
+        var trouble = "NVIDIA could not be reached"
+        var modelRefused = false
+        repeat(2) {
+            for (model in models) {
+                when (val probe = probe(apiKey, model)) {
+                    Probe.Good -> return@withContext KeyCheck.Accepted
+                    Probe.BadKey -> return@withContext KeyCheck.Refused
+                    Probe.NoModel -> modelRefused = true
+                    is Probe.Trouble -> trouble = probe.why
                 }
-            } finally {
-                conn.disconnect()
             }
-        }.getOrDefault(false)
+        }
+        if (modelRefused) {
+            // The key was never refused — every model asked for was. That is model access, not a
+            // bad key, and it must not be reported as one.
+            KeyCheck.Unchecked("NVIDIA takes the key but refuses this account its models — check the key's model access in your NVIDIA account")
+        } else {
+            KeyCheck.Unchecked(trouble)
+        }
     }
+
+    /** Whether NVIDIA accepts the saved key; the plain form of [checkKey]. */
+    suspend fun verifyKey(context: Context): Boolean = checkKey(context) == KeyCheck.Accepted
 
     /**
      * Fetches the live catalogue. A chosen model that was on the list before and has gone from it is
