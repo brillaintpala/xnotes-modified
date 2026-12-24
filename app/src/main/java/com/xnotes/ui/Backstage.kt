@@ -121,6 +121,7 @@ import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import com.xnotes.R
 import com.xnotes.core.model.Rgba
+import com.xnotes.platform.AppIcons
 import com.xnotes.platform.PdfOpenError
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
@@ -158,7 +159,7 @@ import kotlinx.coroutines.withTimeout
 import kotlin.math.roundToInt
 
 /** Which pane the backstage shows on the right. */
-enum class BackstageView { HOME, PREFERENCES, ABOUT, TRASH, REPO_IMPORT }
+enum class BackstageView { HOME, EXAMSIDE, MOCK_TESTS, SPOTIFY, PREFERENCES, ABOUT, TRASH, REPO_IMPORT }
 
 /** Fires [onTripleTap] when invoked 3 times consecutively within 1.2 seconds. */
 @Composable
@@ -204,6 +205,7 @@ fun Backstage(
     view: BackstageView,
     onSelectView: (BackstageView) -> Unit,
     onImportPdf: () -> Unit,
+    onPhotoNote: () -> Unit = {},
     onOpenFile: (String) -> Unit,
     onPickRoot: () -> Unit,
     onShareFile: (String) -> Unit,
@@ -229,6 +231,30 @@ fun Backstage(
     onImportTemplate: () -> Unit = {},
     /** The New note screen asked to make a cover or page template from a picture. */
     onTemplateFromImage: (com.xnotes.core.template.TemplateKind) -> Unit = {},
+    /** Shared ExamSIDE session so full-screen browsing and split-screen solving keep the same page. */
+    examSide: ExamSideSession? = null,
+    /** False while the editor sits above backstage, so the split pane can claim [examSide]'s WebView cleanly. */
+    examSideMounted: Boolean = true,
+    /** Open a note beside ExamSIDE in split mode. */
+    onSolveWithNote: () -> Unit = {},
+    /** Import a PDF downloaded from ExamSIDE into the notes folder. */
+    onImportExamSidePdf: (stem: String, uri: String) -> Unit = { _, _ -> },
+    /** Shared Spotify Web Player session so full-screen browsing and split/background playback stay continuous. */
+    spotify: SpotifySession? = null,
+    /** False while the editor sits above backstage, so the split pane can claim [spotify]'s WebView cleanly. */
+    spotifyMounted: Boolean = true,
+    /** Open a note beside Spotify in split mode. */
+    onListenWithNote: () -> Unit = {},
+    /** Shared JEE Mock Tests session so full-screen testing and split-screen rough sheets stay continuous. */
+    mockExam: com.xnotes.ui.mock.MockExamSession? = null,
+    /** False while the editor sits above backstage, so the split pane can claim [mockExam]'s WebView cleanly. */
+    mockExamMounted: Boolean = true,
+    /** Open a note beside the mock test as a split-screen rough sheet. */
+    onMockRoughSheet: () -> Unit = {},
+    /** Jump directly to a question URL inside the embedded ExamSIDE browser. */
+    onOpenExamSideUrl: (String) -> Unit = {},
+    /** Open the GitHub-repo PDF importer (triple-tap the wordmark, or tap the download pill). */
+    onOpenRepoImport: () -> Unit = {},
 ) {
     // Below this width the sidebar becomes a slide-over drawer instead of a persistent pane.
     val compact = LocalConfiguration.current.screenWidthDp < COMPACT_WIDTH_DP
@@ -237,6 +263,7 @@ fun Backstage(
         openFile = onOpenFile,
         pickRoot = onPickRoot,
         importPdf = { if (editor.browseRoot != null) onImportPdf() else onPickRoot() },
+        photoNote = onPhotoNote,
         shareFile = onShareFile,
         shareFiles = onShareFiles,
         saveCopyFile = onSaveCopyFile,
@@ -249,7 +276,12 @@ fun Backstage(
     )
     // The backstage is the root of the stack — ordinary base content, not a dialog. The activity
     // window already runs edge-to-edge with the system bars hidden (EditorActivity.applyFullscreen).
-    BackstageContent(editor, compact, view, onSelectView, calls, onExitApp, onImportCodeTheme, onImportFont, onBackup)
+    BackstageContent(
+        editor, compact, view, onSelectView, calls, onExitApp, onImportCodeTheme, onImportFont, onBackup,
+        examSide, examSideMounted, onSolveWithNote, onImportExamSidePdf,
+        spotify, spotifyMounted, onListenWithNote,
+        mockExam, mockExamMounted, onMockRoughSheet, onOpenExamSideUrl, onOpenRepoImport,
+    )
 }
 
 /** Width at or above which the sidebar is a persistent pane rather than a drawer. */
@@ -285,6 +317,18 @@ private fun BackstageContent(
     onImportCodeTheme: () -> Unit,
     onImportFont: () -> Unit,
     onBackup: (Boolean) -> Unit,
+    examSide: ExamSideSession?,
+    examSideMounted: Boolean,
+    onSolveWithNote: () -> Unit,
+    onImportExamSidePdf: (String, String) -> Unit,
+    spotify: SpotifySession?,
+    spotifyMounted: Boolean,
+    onListenWithNote: () -> Unit,
+    mockExam: com.xnotes.ui.mock.MockExamSession?,
+    mockExamMounted: Boolean,
+    onMockRoughSheet: () -> Unit,
+    onOpenExamSideUrl: (String) -> Unit,
+    onOpenRepoImport: () -> Unit,
 ) {
     val palette = LocalPalette.current
     var createMode by remember { mutableStateOf(CreateMode.NONE) }
@@ -299,6 +343,7 @@ private fun BackstageContent(
 
     val selectView: (BackstageView) -> Unit = { v ->
         if (v == BackstageView.HOME) createMode = CreateMode.NONE
+        if (view == BackstageView.MOCK_TESTS && v != BackstageView.MOCK_TESTS) mockExam?.pauseExam()
         onSelectView(v)
         animateClose = false
         drawerOpen = false
@@ -339,11 +384,13 @@ private fun BackstageContent(
     LaunchedEffect(editor.browseRoot) { editor.browseRoot?.let { r -> withContext(Dispatchers.IO) { editor.purgeExpiredTrash(r, prefs.trashDays) } } }
     // Kept while its inputs hold, so folding the sidebar never recomposes the rail or the sidebar.
     val showRecent = prefs.sidebarRecent && editor.browseRoot != null
-    val nav = remember(view, shownColors, activeColor, pins, activePin, trashCount, showRecent, recentActive) {
+    val showSpotify = com.xnotes.BuildConfig.ENABLE_SPOTIFY && spotify != null
+    val nav = remember(view, shownColors, activeColor, pins, activePin, trashCount, showRecent, recentActive, showSpotify) {
         SidebarNav(
             view = view,
             homeSelected = view == BackstageView.HOME && activePin < 0 && activeColor == null && !recentActive,
             recent = if (!showRecent) null else recentActive,
+            showSpotify = showSpotify,
             onRecent = { selectView(BackstageView.HOME); explorerNav = ExplorerNav(null, recent = true) },
             colors = shownColors,
             activeColor = activeColor,
@@ -357,6 +404,7 @@ private fun BackstageContent(
             onForgetColor = { c -> scope.launch { withContext(Dispatchers.IO) { editor.setColorName(c, null) } } },
             onOpenPin = { selectView(BackstageView.HOME); explorerNav = ExplorerNav(it.uri) },
             onUnpin = { editor.unpinFolder(it.uri) },
+            onOpenRepoImport = onOpenRepoImport,
         )
     }
     renamingColor?.let { c -> ColorNameDialog(editor, c) { renamingColor = null } }
@@ -381,8 +429,13 @@ private fun BackstageContent(
         Box(Modifier.fillMaxSize().background(palette.desk.toComposeColor())) {
             BackstageMain(
                 Modifier.fillMaxSize(), editor, view, compact, drawerOpen, { animateClose = true; drawerOpen = true }, { selectView(BackstageView.HOME) },
-                calls, createMode, { createMode = it }, onImportCodeTheme, onImportFont, onBackup, link, { selectView(BackstageView.PREFERENCES) },
-                { selectView(BackstageView.REPO_IMPORT) },
+                calls, createMode, { createMode = it }, onImportCodeTheme, onImportFont, onBackup, link,
+                { selectView(BackstageView.PREFERENCES) },
+                { selectView(BackstageView.EXAMSIDE) }, { selectView(BackstageView.MOCK_TESTS) },
+                if (showSpotify) ({ selectView(BackstageView.SPOTIFY) }) else null,
+                examSide, examSideMounted, onSolveWithNote, onImportExamSidePdf,
+                spotify, spotifyMounted, onListenWithNote,
+                mockExam, mockExamMounted, onMockRoughSheet, onOpenExamSideUrl, onOpenRepoImport,
             )
             AnimatedVisibility(
                 visible = drawerOpen,
@@ -420,8 +473,13 @@ private fun BackstageContent(
                     layout(constraints.maxWidth, placeable.height) { placeable.place(inset, 0) }
                 },
                 editor, view, compact, true, { setRailed(false) }, { selectView(BackstageView.HOME) },
-                calls, createMode, { createMode = it }, onImportCodeTheme, onImportFont, onBackup, link, { selectView(BackstageView.PREFERENCES) },
-                { selectView(BackstageView.REPO_IMPORT) },
+                calls, createMode, { createMode = it }, onImportCodeTheme, onImportFont, onBackup, link,
+                { selectView(BackstageView.PREFERENCES) },
+                { selectView(BackstageView.EXAMSIDE) }, { selectView(BackstageView.MOCK_TESTS) },
+                if (showSpotify) ({ selectView(BackstageView.SPOTIFY) }) else null,
+                examSide, examSideMounted, onSolveWithNote, onImportExamSidePdf,
+                spotify, spotifyMounted, onListenWithNote,
+                mockExam, mockExamMounted, onMockRoughSheet, onOpenExamSideUrl, onOpenRepoImport,
             )
             // Both stay composed so a fold never pays to build one; only the current one is measured and placed.
             Layout(
@@ -462,6 +520,7 @@ private class SidebarNav(
     val homeSelected: Boolean,
     /** Whether Recent is showing; null leaves Recent out of the sidebar. */
     val recent: Boolean?,
+    val showSpotify: Boolean,
     val onRecent: () -> Unit,
     /** Named colours only, by name; unnamed ones never reach the sidebar. */
     val colors: List<Pair<Rgba, String>>,
@@ -478,6 +537,7 @@ private class SidebarNav(
     val onForgetColor: (Rgba) -> Unit,
     val onOpenPin: (PinnedFolder) -> Unit,
     val onUnpin: (PinnedFolder) -> Unit,
+    val onOpenRepoImport: () -> Unit,
 )
 
 /** The full sidebar, drawn on the surface its caller gives it: a floating sheet on wide screens, a slide-over drawer on phones. */
@@ -486,21 +546,17 @@ private fun BackstageSidebar(modifier: Modifier, nav: SidebarNav, onCollapse: ()
     val palette = LocalPalette.current
     Column(modifier.fillMaxHeight().padding(vertical = 8.dp)) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 2.dp, bottom = 4.dp),
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 2.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val onXnotesTap = rememberTripleTap { nav.onSelectView(BackstageView.REPO_IMPORT) }
-            Text(
-                "Notepad",
-                color = palette.text.toComposeColor(),
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-                modifier = Modifier.clickable(
+            val onBrandTripleTap = rememberTripleTap(nav.onOpenRepoImport)
+            Box(
+                Modifier.clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = onXnotesTap,
+                    onClick = onBrandTripleTap,
                 ),
-            )
+            ) { NitepadBrand(iconSize = 28.dp, fontSize = 18.sp, refreshKey = nav.view) }
             Spacer(Modifier.weight(1f))
             Tooltip(stringResource(R.string.collapse_sidebar)) {
                 IconButton(onClick = onCollapse) {
@@ -512,6 +568,26 @@ private fun BackstageSidebar(modifier: Modifier, nav: SidebarNav, onCollapse: ()
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             Command(XnotesIcons.home, stringResource(R.string.home), selected = nav.homeSelected) { nav.onHome() }
             nav.recent?.let { on -> Command(XnotesIcons.clock, stringResource(R.string.recent), selected = on) { nav.onRecent() } }
+            SidebarLabel(stringResource(R.string.sidebar_study))
+            Command(
+                XnotesIcons.graduationCap,
+                stringResource(R.string.examside),
+                selected = nav.view == BackstageView.EXAMSIDE,
+                badge = stringResource(R.string.examside_badge),
+            ) { nav.onSelectView(BackstageView.EXAMSIDE) }
+            Command(
+                XnotesIcons.clipboardCheck,
+                stringResource(R.string.mock_tests),
+                selected = nav.view == BackstageView.MOCK_TESTS,
+                badge = stringResource(R.string.mock_tests_badge),
+            ) { nav.onSelectView(BackstageView.MOCK_TESTS) }
+            if (nav.showSpotify) {
+                Command(
+                    XnotesIcons.spotify,
+                    stringResource(R.string.spotify),
+                    selected = nav.view == BackstageView.SPOTIFY,
+                ) { nav.onSelectView(BackstageView.SPOTIFY) }
+            }
             if (nav.colors.isNotEmpty()) {
                 SidebarLabel(stringResource(R.string.toolbar_colours))
                 nav.colors.forEach { (color, name) ->
@@ -539,6 +615,7 @@ private fun BackstageSidebar(modifier: Modifier, nav: SidebarNav, onCollapse: ()
             }
         }
         Command(XnotesIcons.sliders, stringResource(R.string.preferences), selected = nav.view == BackstageView.PREFERENCES) { nav.onSelectView(BackstageView.PREFERENCES) }
+        Command(XnotesIcons.info, stringResource(R.string.about), selected = nav.view == BackstageView.ABOUT) { nav.onSelectView(BackstageView.ABOUT) }
     }
 }
 
@@ -559,6 +636,12 @@ private fun BackstageRail(modifier: Modifier, nav: SidebarNav, onExpand: () -> U
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
             RailItem(XnotesIcons.home, stringResource(R.string.home), selected = nav.homeSelected) { nav.onHome() }
             nav.recent?.let { on -> RailItem(XnotesIcons.clock, stringResource(R.string.recent), selected = on) { nav.onRecent() } }
+            RailDivider()
+            RailItem(XnotesIcons.graduationCap, stringResource(R.string.examside), selected = nav.view == BackstageView.EXAMSIDE) { nav.onSelectView(BackstageView.EXAMSIDE) }
+            RailItem(XnotesIcons.clipboardCheck, stringResource(R.string.mock_tests), selected = nav.view == BackstageView.MOCK_TESTS) { nav.onSelectView(BackstageView.MOCK_TESTS) }
+            if (nav.showSpotify) {
+                RailItem(XnotesIcons.spotify, stringResource(R.string.spotify), selected = nav.view == BackstageView.SPOTIFY) { nav.onSelectView(BackstageView.SPOTIFY) }
+            }
             if (nav.pins.isNotEmpty()) Spacer(Modifier.height(8.dp))
             nav.pins.forEachIndexed { i, pin ->
                 key(pin.uri) {
@@ -574,6 +657,7 @@ private fun BackstageRail(modifier: Modifier, nav: SidebarNav, onExpand: () -> U
         }
         if (nav.trashCount >= 0) RailItem(XnotesIcons.trash, stringResource(R.string.trash), selected = nav.view == BackstageView.TRASH) { nav.onSelectView(BackstageView.TRASH) }
         RailItem(XnotesIcons.sliders, stringResource(R.string.preferences), selected = nav.view == BackstageView.PREFERENCES) { nav.onSelectView(BackstageView.PREFERENCES) }
+        RailItem(XnotesIcons.info, stringResource(R.string.about), selected = nav.view == BackstageView.ABOUT) { nav.onSelectView(BackstageView.ABOUT) }
     }
 }
 
@@ -595,6 +679,20 @@ private fun BackstageMain(
     onBackup: (Boolean) -> Unit,
     link: ExplorerLink,
     onOpenPreferences: () -> Unit,
+    onOpenExamSide: () -> Unit,
+    onOpenMockTests: () -> Unit,
+    onOpenSpotify: (() -> Unit)?,
+    examSide: ExamSideSession?,
+    examSideMounted: Boolean,
+    onSolveWithNote: () -> Unit,
+    onImportExamSidePdf: (String, String) -> Unit,
+    spotify: SpotifySession?,
+    spotifyMounted: Boolean,
+    onListenWithNote: () -> Unit,
+    mockExam: com.xnotes.ui.mock.MockExamSession?,
+    mockExamMounted: Boolean,
+    onMockRoughSheet: () -> Unit,
+    onOpenExamSideUrl: (String) -> Unit,
     onOpenRepoImport: () -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -621,9 +719,55 @@ private fun BackstageMain(
                 }
             }
         }
-        Box(Modifier.weight(1f).fillMaxWidth().padding(start = PANE_GUTTER, end = PANE_GUTTER, top = 4.dp, bottom = 12.dp)) {
+        val isWebPane = view == BackstageView.EXAMSIDE || view == BackstageView.MOCK_TESTS || view == BackstageView.SPOTIFY
+        val sidePad = if (isWebPane && compact) 8.dp else PANE_GUTTER
+        val bottomPad = if (isWebPane) 8.dp else 12.dp
+        Box(Modifier.weight(1f).fillMaxWidth().padding(start = sidePad, end = sidePad, top = 4.dp, bottom = bottomPad)) {
             when (view) {
-                BackstageView.HOME -> HomePane(editor, calls, createMode, onCreateMode, sidebarOpen, onShowSidebar, link, onOpenRepoImport)
+                BackstageView.HOME -> HomePane(editor, calls, createMode, onCreateMode, sidebarOpen, onShowSidebar, link, onOpenExamSide, onOpenMockTests, onOpenSpotify, onOpenRepoImport)
+                BackstageView.EXAMSIDE -> if (examSide != null) {
+                    ExamSidePane(
+                        session = examSide,
+                        compactPane = false,
+                        sidebarOpen = sidebarOpen,
+                        onShowSidebar = onShowSidebar,
+                        onSolveWithNote = onSolveWithNote,
+                        onImportPdf = onImportExamSidePdf,
+                        onMessage = { editor.say(it) },
+                        mounted = examSideMounted,
+                        // On phones, yield Back to Backstage while the overlay drawer is open.
+                        handleBack = !(compact && sidebarOpen),
+                    )
+                }
+                BackstageView.MOCK_TESTS -> if (mockExam != null) {
+                    com.xnotes.ui.mock.MockExamPane(
+                        session = mockExam,
+                        compactPane = false,
+                        sidebarOpen = sidebarOpen,
+                        onShowSidebar = onShowSidebar,
+                        onOpenRoughSheet = onMockRoughSheet,
+                        onOpenExamSideUrl = onOpenExamSideUrl,
+                        onMessage = { editor.say(it) },
+                        mounted = mockExamMounted,
+                        handleBack = !(compact && sidebarOpen),
+                    )
+                }
+                BackstageView.SPOTIFY -> if (com.xnotes.BuildConfig.ENABLE_SPOTIFY && spotify != null) {
+                    SpotifyPane(
+                        session = spotify,
+                        compactPane = false,
+                        sidebarOpen = sidebarOpen,
+                        onShowSidebar = onShowSidebar,
+                        onListenWithNote = onListenWithNote,
+                        onStopAndClose = {
+                            spotify.stopAndReset()
+                            onBackToHome()
+                        },
+                        onMessage = { editor.say(it) },
+                        mounted = spotifyMounted,
+                        handleBack = !(compact && sidebarOpen),
+                    )
+                }
                 BackstageView.PREFERENCES -> PreferencesPane(editor, compact, sidebarOpen, onShowSidebar, onBackToHome, onImportCodeTheme, onImportFont, onBackup)
                 BackstageView.TRASH -> TrashPane(editor, sidebarOpen, onShowSidebar, onOpenPreferences)
                 BackstageView.ABOUT -> AboutPane()
@@ -638,19 +782,58 @@ private fun BackstageMain(
 /** A sidebar row's pill, inset in the sheet on the usual 48dp pitch and filled when [selected]; the caller adds its click and content padding. */
 @Composable
 private fun Modifier.sidebarRow(selected: Boolean): Modifier {
+    val palette = LocalPalette.current
     val shape = MaterialTheme.shapes.large.nested(ROW_INSET, LocalDensity.current)
     return fillMaxWidth()
         .padding(horizontal = ROW_INSET, vertical = 2.dp)
         .height(44.dp)
         .clip(shape)
-        .then(if (selected) Modifier.background(LocalPalette.current.selectionBackground.toComposeColor()) else Modifier)
+        .then(
+            if (selected) Modifier
+                .background(palette.selectionBackground.toComposeColor())
+                .border(1.dp, palette.accent.toComposeColor().copy(alpha = 0.28f), shape)
+            else Modifier,
+        )
 }
 
 /** Content padding inside a sidebar row's pill, wider on the text side (see the menus' rows). */
 private val SIDEBAR_ROW_PADDING = PaddingValues(start = 12.dp, end = 16.dp)
 
+/** Compact launcher icon + wordmark shown at the top of the sidebar and compact welcome bar. */
 @Composable
-private fun Command(icon: ImageVector, label: String, selected: Boolean = false, count: String? = null, onClick: () -> Unit) {
+private fun NitepadBrand(iconSize: Dp, fontSize: androidx.compose.ui.unit.TextUnit, refreshKey: Any? = Unit) {
+    val palette = LocalPalette.current
+    val context = LocalContext.current
+    val appIcon = remember(refreshKey) { AppIcons.current(context) }
+    val appName = stringResource(R.string.app_name)
+    val iconShape = MaterialTheme.shapes.small
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        AppIconImage(
+            appIcon,
+            iconSize,
+            appName,
+            Modifier.clip(iconShape).border(1.dp, palette.border.toComposeColor(), iconShape),
+        )
+        Text(
+            appName,
+            color = palette.text.toComposeColor(),
+            fontWeight = FontWeight.Bold,
+            fontSize = fontSize,
+            letterSpacing = (-0.3).sp,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun Command(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean = false,
+    count: String? = null,
+    badge: String? = null,
+    onClick: () -> Unit,
+) {
     val palette = LocalPalette.current
     Row(
         Modifier
@@ -668,6 +851,19 @@ private fun Command(icon: ImageVector, label: String, selected: Boolean = false,
             fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
             modifier = Modifier.weight(1f),
         )
+        if (badge != null) {
+            val bg = if (selected) palette.selectionForeground.toComposeColor().copy(alpha = 0.16f)
+            else palette.accent.toComposeColor().copy(alpha = 0.14f)
+            val fg = (if (selected) palette.selectionForeground else palette.accent).toComposeColor()
+            Text(
+                badge,
+                color = fg,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.5.sp,
+                modifier = Modifier.clip(CircleShape).background(bg).padding(horizontal = 7.dp, vertical = 2.dp),
+            )
+        }
         if (count != null) Text(count, color = palette.textDim.toComposeColor(), fontSize = 13.sp)
     }
 }
@@ -841,6 +1037,7 @@ private fun SortOption(
 private fun NewItemMenuItems(
     onClose: () -> Unit,
     onCreateMode: (CreateMode) -> Unit,
+    onPhotoNote: () -> Unit,
     onImportPdf: () -> Unit,
 ) {
     val tint = LocalPalette.current.accent.toComposeColor()
@@ -854,6 +1051,7 @@ private fun NewItemMenuItems(
     )
     item(XnotesIcons.edit, stringResource(R.string.new_note_menu)) { onCreateMode(CreateMode.FILE) }
     item(XnotesIcons.canvas, stringResource(R.string.new_canvas_menu)) { onCreateMode(CreateMode.CANVAS) }
+    item(XnotesIcons.camera, stringResource(R.string.photo_note_menu)) { onPhotoNote() }
     item(XnotesIcons.importDoc, stringResource(R.string.import_pdf)) { onImportPdf() }
     item(XnotesIcons.newFolder, stringResource(R.string.new_folder_menu)) { onCreateMode(CreateMode.FOLDER) }
 }
@@ -863,6 +1061,7 @@ private class ExplorerCalls(
     val openFile: (String) -> Unit,
     val pickRoot: () -> Unit,
     val importPdf: () -> Unit,
+    val photoNote: () -> Unit,
     val shareFile: (String) -> Unit,
     val shareFiles: (List<String>) -> Unit,
     val saveCopyFile: (String) -> Unit,
@@ -885,13 +1084,16 @@ private fun HomePane(
     sidebarOpen: Boolean,
     onShowSidebar: () -> Unit,
     link: ExplorerLink,
+    onOpenExamSide: () -> Unit,
+    onOpenMockTests: () -> Unit,
+    onOpenSpotify: (() -> Unit)?,
     onOpenRepoImport: () -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
     // A tap on empty space anywhere in the pane drops focus from the search field, dismissing it
     // (children like tiles and buttons consume their own taps, so this only fires "outside").
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { focusManager.clearFocus() } }) {
-        ExplorerSection(editor, calls, createMode, onCreateMode, sidebarOpen, onShowSidebar, link, onOpenRepoImport)
+        ExplorerSection(editor, calls, createMode, onCreateMode, sidebarOpen, onShowSidebar, link, onOpenExamSide, onOpenMockTests, onOpenSpotify, onOpenRepoImport)
     }
 }
 
@@ -900,6 +1102,7 @@ private fun HomePane(
 private fun CreateButton(
     exporting: Boolean,
     onCreateMode: (CreateMode) -> Unit,
+    onPhotoNote: () -> Unit,
     onImportPdf: () -> Unit,
     onExport: () -> Unit,
     modifier: Modifier = Modifier,
@@ -923,7 +1126,7 @@ private fun CreateButton(
             )
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            NewItemMenuItems({ menuOpen = false }, onCreateMode, onImportPdf)
+            NewItemMenuItems({ menuOpen = false }, onCreateMode, onPhotoNote, onImportPdf)
         }
     }
 }
@@ -940,14 +1143,20 @@ private fun ExplorerSection(
     sidebarOpen: Boolean,
     onShowSidebar: () -> Unit,
     link: ExplorerLink,
+    onOpenExamSide: () -> Unit,
+    onOpenMockTests: () -> Unit,
+    onOpenSpotify: (() -> Unit)?,
     onOpenRepoImport: () -> Unit,
 ) {
     val palette = LocalPalette.current
     val root = editor.browseRoot
+    val onWordmarkTripleTap = rememberTripleTap(onOpenRepoImport)
     val nav = link.nav
-    val onXnotesTripleTap = rememberTripleTap(onOpenRepoImport)
     if (root == null) {
         if (nav != null) LaunchedEffect(nav) { link.onNavHandled() }
+        val welcomeCtx = LocalContext.current
+        val welcomeIcon = remember { AppIcons.current(welcomeCtx) }
+        val appName = stringResource(R.string.app_name)
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!sidebarOpen) {
@@ -957,48 +1166,143 @@ private fun ExplorerSection(
                         }
                     }
                     Spacer(Modifier.width(4.dp))
-                    Text(
-                        "Notepad",
-                        color = palette.text.toComposeColor(),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 20.sp,
-                        modifier = Modifier.clickable(
+                    Box(
+                        Modifier.clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                            onClick = onXnotesTripleTap,
+                            onClick = onWordmarkTripleTap,
                         ),
-                    )
+                    ) { NitepadBrand(iconSize = 26.dp, fontSize = 19.sp) }
                 }
                 Spacer(Modifier.weight(1f))
                 DownloadStatusPill(
                     onClick = onOpenRepoImport,
                     modifier = Modifier.padding(end = 8.dp),
                 )
-                Text(
-                    "Notepad",
-                    color = palette.textDim.toComposeColor(),
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                    modifier = Modifier
-                        .padding(end = 12.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onXnotesTripleTap,
-                        ),
-                )
             }
-            Column(Modifier.weight(1f).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Spacer(Modifier.weight(1f))
-                EmptyIllustration(EmptyArt.PAGES)
-                Spacer(Modifier.height(20.dp))
-                Text(stringResource(R.string.choose_folder_hint), color = palette.textDim.toComposeColor(), fontSize = 14.sp, textAlign = TextAlign.Center)
-                Spacer(Modifier.height(16.dp))
-                Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    PrimaryButton(XnotesIcons.folder, stringResource(R.string.choose_folder), Modifier.fillMaxHeight(), calls.pickRoot)
-                    PrimaryButton(XnotesIcons.database, stringResource(R.string.use_app_storage), Modifier.fillMaxHeight()) { editor.useInternalStorage() }
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .heightIn(min = maxHeight)
+                        .padding(horizontal = 24.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    val iconShape = MaterialTheme.shapes.large
+                    AppIconImage(
+                        welcomeIcon,
+                        68.dp,
+                        appName,
+                        Modifier.clip(iconShape).border(1.dp, palette.border.toComposeColor(), iconShape),
+                    )
+                    Spacer(Modifier.height(18.dp))
+                    Text(
+                        stringResource(R.string.welcome_title),
+                        color = palette.text.toComposeColor(),
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.4).sp,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        stringResource(if (com.xnotes.BuildConfig.ENABLE_SPOTIFY) R.string.app_tagline else R.string.app_tagline_nospotify),
+                        color = palette.textDim.toComposeColor(),
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.widthIn(max = 380.dp),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        stringResource(R.string.based_on_xnotes_by),
+                        color = palette.textDim.toComposeColor().copy(alpha = 0.85f),
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.widthIn(max = 380.dp),
+                    )
+                    Spacer(Modifier.height(22.dp))
+                    Text(
+                        stringResource(R.string.choose_folder_hint),
+                        color = palette.textDim.toComposeColor(),
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.widthIn(max = 360.dp),
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        PrimaryButton(XnotesIcons.folder, stringResource(R.string.choose_folder), Modifier.fillMaxHeight(), calls.pickRoot)
+                        PrimaryButton(XnotesIcons.database, stringResource(R.string.use_app_storage), Modifier.fillMaxHeight()) { editor.useInternalStorage() }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            Modifier
+                                .height(40.dp)
+                                .clip(CircleShape)
+                                .background(palette.accent.toComposeColor().copy(alpha = 0.12f))
+                                .border(1.dp, palette.accent.toComposeColor().copy(alpha = 0.30f), CircleShape)
+                                .clickable(role = Role.Button, onClick = onOpenExamSide)
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(XnotesIcons.graduationCap, null, tint = palette.accent.toComposeColor(), modifier = Modifier.size(18.dp))
+                            Text(
+                                stringResource(R.string.examside_browse_cta),
+                                color = palette.text.toComposeColor(),
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                        val mockTint = palette.accent.toComposeColor()
+                        Row(
+                            Modifier
+                                .height(40.dp)
+                                .clip(CircleShape)
+                                .background(mockTint.copy(alpha = 0.12f))
+                                .border(1.dp, mockTint.copy(alpha = 0.30f), CircleShape)
+                                .clickable(role = Role.Button, onClick = onOpenMockTests)
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(XnotesIcons.clipboardCheck, null, tint = mockTint, modifier = Modifier.size(18.dp))
+                            Text(
+                                stringResource(R.string.mock_tests_browse_cta),
+                                color = palette.text.toComposeColor(),
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                        if (onOpenSpotify != null) {
+                            val spotifyTint = spotifyAccent(palette.isDark)
+                            Row(
+                                Modifier
+                                    .height(40.dp)
+                                    .clip(CircleShape)
+                                    .background(spotifyTint.copy(alpha = 0.12f))
+                                    .border(1.dp, spotifyTint.copy(alpha = 0.30f), CircleShape)
+                                    .clickable(role = Role.Button, onClick = onOpenSpotify)
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(XnotesIcons.spotify, null, tint = spotifyTint, modifier = Modifier.size(18.dp))
+                                Text(
+                                    stringResource(R.string.spotify),
+                                    color = palette.text.toComposeColor(),
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                    }
                 }
-                Spacer(Modifier.weight(1f))
             }
         }
         return
@@ -1690,7 +1994,10 @@ private fun ExplorerSection(
                     EmptyPane(empty.text, empty.art, if (!empty.offersCreate) null else { {
                         PrimaryButton(XnotesIcons.edit, stringResource(R.string.new_note_menu)) { onCreateMode(CreateMode.FILE) }
                         PrimaryButton(XnotesIcons.canvas, stringResource(R.string.new_canvas_menu)) { onCreateMode(CreateMode.CANVAS) }
+                        PrimaryButton(XnotesIcons.camera, stringResource(R.string.photo_note_menu), onClick = calls.photoNote)
                         PrimaryButton(XnotesIcons.importDoc, stringResource(R.string.import_pdf), onClick = calls.importPdf)
+                        PrimaryButton(XnotesIcons.graduationCap, stringResource(R.string.examside), onClick = onOpenExamSide)
+                        PrimaryButton(XnotesIcons.clipboardCheck, stringResource(R.string.mock_tests), onClick = onOpenMockTests)
                     } })
                 }
                 layout == ExplorerLayout.GRID -> GridBody(body, gridState, gridColumns(screenWidthDp, view.tileSize), chipRow, gridTop, Modifier.fillMaxSize())
@@ -1803,10 +2110,44 @@ private fun ExplorerSection(
                         }
                     }
                     Spacer(Modifier.width(8.dp))
-                    ExplorerSearchField(query, { query = it }, expandedWidth = if (wide) 320.dp else (headerWidth - 144.dp).coerceAtLeast(160.dp), lift = liftNow)
+                    ExplorerSearchField(query, { query = it }, expandedWidth = if (wide) 320.dp else (headerWidth - 232.dp).coerceAtLeast(100.dp), lift = liftNow)
                     if (wide && switcherLayouts.size > 1) {
                         Spacer(Modifier.width(8.dp))
                         LayoutSwitcher(switcherLayouts, layout, liftNow) { setView(view.copy(layout = it)); columnsPick = null }
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    if (wide) {
+                        Tooltip(stringResource(R.string.examside_open_hint)) {
+                            Row(
+                                Modifier
+                                    .height(40.dp)
+                                    .floatingBacking(liftNow, CircleShape, floatFill, floatEdge)
+                                    .clip(CircleShape)
+                                    .background(palette.accent.toComposeColor().copy(alpha = 0.12f))
+                                    .border(1.dp, palette.accent.toComposeColor().copy(alpha = 0.28f), CircleShape)
+                                    .clickable(role = Role.Button, onClick = onOpenExamSide)
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(XnotesIcons.graduationCap, null, tint = palette.accent.toComposeColor(), modifier = Modifier.size(18.dp))
+                                Text(stringResource(R.string.examside), color = palette.text.toComposeColor(), fontSize = 13.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                            }
+                        }
+                    } else {
+                        Box(Modifier.floatingBacking(liftNow, CircleShape, floatFill, floatEdge)) {
+                            ExplorerIcon(XnotesIcons.graduationCap, stringResource(R.string.examside), palette.accent.toComposeColor(), onClick = onOpenExamSide)
+                        }
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Box(Modifier.floatingBacking(liftNow, CircleShape, floatFill, floatEdge)) {
+                        ExplorerIcon(XnotesIcons.clipboardCheck, stringResource(R.string.mock_tests_open_hint), palette.accent.toComposeColor(), onClick = onOpenMockTests)
+                    }
+                    if (onOpenSpotify != null) {
+                        Spacer(Modifier.width(4.dp))
+                        Box(Modifier.floatingBacking(liftNow, CircleShape, floatFill, floatEdge)) {
+                            ExplorerIcon(XnotesIcons.spotify, stringResource(R.string.spotify_open_hint), spotifyAccent(palette.isDark), onClick = onOpenSpotify)
+                        }
                     }
                     Spacer(Modifier.width(4.dp))
                     var optionsOpen by remember { mutableStateOf(false) }
@@ -1830,7 +2171,7 @@ private fun ExplorerSection(
                     Box(Modifier.floatingBacking(liftNow, CircleShape, floatFill, floatEdge)) {
                         ExplorerIcon(XnotesIcons.more, stringResource(R.string.more)) { moreOpen = true }
                         DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                            NewItemMenuItems({ moreOpen = false }, onCreateMode, calls.importPdf)
+                            NewItemMenuItems({ moreOpen = false }, onCreateMode, calls.photoNote, calls.importPdf)
                             MenuDivider()
                             clipboard?.let { clip ->
                                 MenuItem(pluralStringResource(R.plurals.paste_items_here, clip.entries.size, clip.entries.size), XnotesIcons.paste, onClick = { moreOpen = false; paste(clip) })
@@ -1844,19 +2185,6 @@ private fun ExplorerSection(
                     DownloadStatusPill(
                         onClick = onOpenRepoImport,
                         modifier = Modifier.padding(end = 4.dp),
-                    )
-                    Text(
-                        "Notepad",
-                        color = palette.textDim.toComposeColor(),
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
-                        modifier = Modifier
-                            .padding(horizontal = 6.dp, vertical = 4.dp)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = onXnotesTripleTap,
-                            ),
                     )
                 }
             }
@@ -1945,6 +2273,7 @@ private fun ExplorerSection(
         CreateButton(
             exporting = selection.isNotEmpty(),
             onCreateMode = onCreateMode,
+            onPhotoNote = calls.photoNote,
             onImportPdf = calls.importPdf,
             onExport = {
                 val picked = selection.toList()
@@ -2498,7 +2827,7 @@ private fun PrimaryButton(icon: ImageVector, label: String, modifier: Modifier =
     Column(
         modifier
             .clip(shape)
-            .background(if (pressed) palette.selectionBackground.toComposeColor() else Color.Transparent)
+            .background((if (pressed) palette.selectionBackground else palette.menuBg).toComposeColor())
             .border(1.dp, if (pressed) accent else palette.border.toComposeColor(), shape)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(vertical = 14.dp, horizontal = 22.dp),

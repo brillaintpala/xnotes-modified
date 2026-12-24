@@ -25,14 +25,19 @@ android {
         applicationId = "com.zui.notes"
         minSdk = 26
         targetSdk = 36
-        versionCode = 74
-        versionName = "0.9.13"
+        // 1.0.0 (code 100): first merged release — xnotes 0.9.13 base + Nitepad study features
+        // (ExamSIDE, JEE Mock Tests, Spotify, quick-note/share intents, bare-link detection).
+        versionCode = 100
+        versionName = "1.0.0"
+        // Single shipped edition is the "with Spotify" one (BuildConfig gate used by the panes).
+        buildConfigField("boolean", "ENABLE_SPOTIFY", "true")
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
         externalNativeBuild {
             cmake {
                 arguments += "-DANDROID_STL=c++_static"
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
             }
         }
     }
@@ -91,6 +96,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     // Lists every values-* translation in the manifest so Android 13+ offers a per-app language.
@@ -113,6 +119,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.profileinstaller)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.ui)
     implementation(libs.androidx.ui.graphics)

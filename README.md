@@ -61,6 +61,33 @@
 - **Always editable**: nothing gets flattened, so every stroke can be moved, restyled or erased later.
 - **Private**: open source, no account, no ads, no tracking, no internet access.
 
+### Added in this fork (v1.0.0, ported from [Nitepad](https://github.com/HrM322/Nitepad))
+
+- **ExamSIDE PYQ browser**: browse previous-year questions full-screen or docked beside a note
+  (graduation-cap button in the editor toolbars), night invert, text zoom (70%–150%, saved),
+  and paper PDFs downloaded straight into your library. Credit: [ExamSIDE](https://questions.examside.com/)
+  (powered by ExamGOAL) — see [docs/examside.md](docs/examside.md).
+- **JEE Main & Advanced Mock Tests**: timed CBT mocks (5 official patterns;
+  full-syllabus / chapter-wise / past-paper; Normal / Easy / Medium / Hard), NTA question
+  palette, docked rough sheet, keep-screen-awake, 8 themes, Exam Shield integrity checks,
+  and post-mock analytics with **Retry wrong** and **Share report**. See [docs/mock-tests.md](docs/mock-tests.md).
+- **Spotify**: the official Spotify Web Player full-screen or docked beside a note, your own
+  sign-in (scoped cookies), and background playback with notification and headphone/watch
+  `MediaSession` controls. Only created on first tap; **Stop & close** tears it down.
+  Credit: [Spotify](https://open.spotify.com/) — see [docs/spotify.md](docs/spotify.md).
+- **System notes integration**: Android 14+ default Notes role (`ACTION_CREATE_NOTE`),
+  lock-screen quick notes, a Quick Settings tile, launcher shortcuts (new / text / camera
+  note), and sharing text, images or `.txt` files into a new note or an existing one.
+- **Bare app links**: domains typed in notes such as `ig.me`, `wa.me`, `t.me` or `youtu.be`
+  become tappable, with an **Open in \<App\>** chip showing the supporting app's icon; plus
+  **Quick Search** for selected text (typed notes and PDF selections).
+- **Kept from this fork**: the GitHub-repo PDF importer (triple-tap the wordmark or tap the
+  download pill), parallel background downloads, and the split-screen **+** button.
+
+> The shipped edition is the "with Spotify" one (`BuildConfig.ENABLE_SPOTIFY`), package
+> `com.zui.notes`, versions `1.0.0` (code 100). Nitepad's other brand/flavour APKs
+> (`com.nitepad`, `com.nitepad.notepad`, no-Spotify editions) are not built here.
+
 ## Stylus pens
 
 These are the pens that users reported problems with, and support for them has been added. This is not an exhaustive list: xnotes works with many other pens as well.

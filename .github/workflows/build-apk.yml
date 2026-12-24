@@ -12,6 +12,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -34,30 +35,33 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Run Unit Tests & Build Lite Release APK
+      - name: Run Unit Tests & Build Release APK
         run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
 
       - name: Prepare Release APK
-        run: cp app/build/outputs/apk/release/app-release.apk Notepad-Lite-com.zui.notes.apk
+        run: cp app/build/outputs/apk/release/app-release.apk Notepad-1.0.0-com.zui.notes.apk
 
-      - name: Upload Lite Release APK Artifact
+      - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: com.zui.notes-lite-apk
-          path: Notepad-Lite-com.zui.notes.apk
+          name: com.zui.notes-1.0.0-apk
+          path: Notepad-1.0.0-com.zui.notes.apk
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v0.9.13-notepad-lite"
+          TAG="v1.0.0"
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
-          gh release create "$TAG" Notepad-Lite-com.zui.notes.apk \
+          gh release create "$TAG" Notepad-1.0.0-com.zui.notes.apk \
             --target "${{ github.sha }}" \
-            --title "Notepad Lite (com.zui.notes) v0.9.13" \
-            --notes "Optimized **Notepad Lite** release APK (\`com.zui.notes\`):
-          - **High performance**: R8-minified, resource-shrunk release build with ART baseline profiles enabled and emulator ABIs stripped
-          - **Clean UI**: Removed About/Support clutter while keeping all features & Notepad name
-          - **Triple-tap Notepad** in top-right corner for PDF Importer (GitHub folder browser + \`IIT-JEE-Materials\` preset + quick search + Pull from Web \`annas-archive.gl\`)
-          - **Parallel background downloads** with top-right progress bar & rename/import manager
-          - **Split-screen \`+\` button** in note & canvas toolbars to view two notes side-by-side"
+            --title "Notepad v1.0.0 (com.zui.notes)" \
+            --notes "Merged release APK (\`com.zui.notes\`, arm64-v8a + armeabi-v7a + x86_64):
+
+          - **ExamSIDE PYQ browser**: browse previous-year questions full-screen or docked beside a note, night-invert, text zoom (70%-150%), download paper PDFs straight into your library
+          - **JEE Mains & Advanced Mock Tests**: timed CBT mocks (5 official patterns, chapter-wise / full-syllabus / past-paper, Normal/Easy/Medium/Hard), NTA palette, docked rough sheet, post-mock analytics with Retry wrong + Share report, Exam Shield integrity checks, 8 themes
+          - **Spotify**: official Web Player full-screen or docked beside a note, sign in to your own account, background playback with notification + headphone/watch controls (Stop & close tears it down)
+          - **Android Notes integration**: ACTION_CREATE_NOTE default-notes-role support, lock-screen quick notes, Quick Settings tile, launcher shortcuts (new note / text note / camera note), share text, images or .txt files into a new or existing note
+          - **Bare app links**: domains like \`ig.me\`, \`wa.me\`, \`t.me\`, \`youtu.be\` typed in notes become tappable, with an Open in App chip (app icon + label); Quick Search sends selected text to your browser search
+          - **Kept from this fork**: GitHub-repo PDF importer (triple-tap the Notepad wordmark / download pill), parallel background downloads with progress pill, split-screen + button to open two notes side by side
+          - Based on xnotes by Shardul Vikram Singh; study features ported from Nitepad by HrM322. ExamSIDE/ExamGOAL and Spotify content remains theirs."
