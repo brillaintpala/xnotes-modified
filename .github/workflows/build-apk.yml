@@ -74,15 +74,19 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v0.9.25-notepad-lite"
+          TAG="v0.9.26-notepad-lite"
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$TAG" Notepad-Lite-com.zui.notes.apk \
             --target "${{ github.sha }}" \
-            --title "Notepad Lite (com.zui.notes) v0.9.25" \
+            --title "Notepad Lite (com.zui.notes) v0.9.26" \
             --notes "Optimized **Notepad Lite** release APK (\`com.zui.notes\`, \`arm64-v8a\` + \`armeabi-v7a\`):
           - **Study Tube rebuilt into the app** on NewPipe's extractor: search videos, playlists and channels, AI Study Gate, and a small window that plays over your notes, in the background and with the screen off
           - **Player**: quality and soundtrack choice, \`0.5x\`–\`2.0x\` speed, translated subtitles and dubbing, Fit/Fill/Zoom, Loop, Lock, and sponsor skipping
           - **NVIDIA AI Assistant**: model picker with search, withdrawn models replaced and models your account cannot use answered by stand-ins, a chat that stays above the keyboard, and answers that are kept when the connection breaks
+          - **YouTube downloads are real MP4s now**: the best picture and the best sound are fetched apart and joined by FFmpeg into one MP4 at the best quality up to 1080p — the yt-dlp way, saved in Downloads/Xnotes
+          - **The floating window's frames are fixed**: the picture no longer goes black or freezes when the video moves between the pane, the whole screen and the small window, and a paused video shows its frame again at once
+          - **Local videos play again**: device videos were failing to open through the wrong data source — fixed, with the same player, controls and floating window
+          - **Bug sweep**: the FTP share now truly asks for its password before handing anything out, the shown address is always the Wi-Fi one, the find bar survives the side panel closing, a broken local video restarts its file instead of asking YouTube, and the sleep timer never counts below zero
           - **Wi-Fi share** — send files straight to another device on the same Wi-Fi over FTP, no hotspot and no internet: the sender runs a small server on its phone and the receiver connects from this app or any FTP app. It is in the explorer's menu, as **Wi-Fi share**
           - **Continue watching** — Study Tube's home now shows the videos you have begun, with how far each got; one tap carries it on from there, and a finished video leaves the row
           - **Find in document** — on a phone the search button now opens a find bar floating over the note: type, and every match is tinted on the pages with previous/next between them and a count of where you stand. It searches the words of imported PDFs too
@@ -105,11 +109,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v0.9.25-notepad-all-versions"
+          TAG="v0.9.26-notepad-all-versions"
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$TAG" Notepad-All-Versions-com.zui.notes.apk \
             --target "${{ github.sha }}" \
-            --title "Notepad All Versions (com.zui.notes) v0.9.25" \
+            --title "Notepad All Versions (com.zui.notes) v0.9.26" \
             --notes "Universal **All-Versions** release APK (\`com.zui.notes\`) supporting all PDFium-compatible Android ABIs (\`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`, Android 8.0–16):
           - **Study Tube rebuilt into the app** on NewPipe's extractor, with AI Study Gate, translated subtitles, dubbing, sponsor skipping, and a small window that plays over your notes and in the background
           - **Built-in file explorer**, every open-slum.org library in Pull from Web, an in-app camera on Open Camera's capture path, and Study Tube gated on an NVIDIA API key

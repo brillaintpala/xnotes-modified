@@ -41,7 +41,7 @@ internal object TubeSources {
      * What to play [video] from. The separate files are preferred: they come in every size, and only
      * the sound is fetched when the picture is not on screen. [playlist] passes them over.
      */
-    fun of(video: TubeVideo, streams: TubeStreams, playlist: Boolean): MediaSource {
+    fun of(context: android.content.Context, video: TubeVideo, streams: TubeStreams, playlist: Boolean): MediaSource {
         val item = MediaItem.Builder()
             .setMediaId(video.id)
             .setMediaMetadata(
@@ -55,7 +55,13 @@ internal object TubeSources {
             streams.split && !playlist -> DashMediaSource.Factory(files(ranged = true)).createMediaSource(manifest(streams), item.setUri(video.url).build())
             streams.hls != null -> HlsMediaSource.Factory(DefaultHttpDataSource.Factory().setUserAgent(TubeDownloader.USER_AGENT))
                 .createMediaSource(item.setUri(streams.hls).setMimeType(MimeTypes.APPLICATION_M3U8).build())
-            else -> ProgressiveMediaSource.Factory(files(ranged = false)).createMediaSource(item.setUri(requireNotNull(streams.whole)).build())
+            else -> {
+                // A file on this device is read by the source that reads files; the one above only
+                // speaks http, and would leave every local video unplayable.
+                val whole = requireNotNull(streams.whole) { "This video has no file this player can open." }
+                val factory = if (whole.startsWith("http")) files(ranged = false) else androidx.media3.datasource.DefaultDataSource.Factory(context)
+                ProgressiveMediaSource.Factory(factory).createMediaSource(item.setUri(whole).build())
+            }
         }
     }
 

@@ -264,7 +264,7 @@ object TubePlayer {
         error = null
         applyChoices()
         // Left to itself a video starts at its beginning, and a live one at what is said right now.
-        player.setMediaSource(TubeSources.of(video, streams, playlist), if (at > 0 && !streams.live) at else C.TIME_UNSET)
+        player.setMediaSource(TubeSources.of(app ?: return, video, streams, playlist), if (at > 0 && !streams.live) at else C.TIME_UNSET)
         player.prepare()
     }
 
@@ -317,11 +317,6 @@ object TubePlayer {
         exo?.setPlaybackSpeed(speed ?: this.speed)
     }
 
-    /**
-     * Whether the video starts again when it ends. The player's own repeat-one mode is not used:
-     * with the hand-built DASH presentation it overshoots the end and freezes on the last frame,
-     * so the loop is an ordinary seek back to the start when the end arrives.
-     */
     /** The sleep timer: pause the video after [minutes], or [null] to turn it off. */
     fun setSleep(minutes: Int?) {
         sleepUntil = minutes?.let { android.os.SystemClock.elapsedRealtime() + it * 60_000L }
@@ -353,6 +348,11 @@ object TubePlayer {
         repeatB = null
     }
 
+    /**
+     * Whether the video starts again when it ends. The player's own repeat-one mode is not used:
+     * with the hand-built DASH presentation it overshoots the end and freezes on the last frame,
+     * so the loop is an ordinary seek back to the start when the end arrives.
+     */
     fun setLoop(on: Boolean) {
         looping = on
         exo?.repeatMode = Player.REPEAT_MODE_OFF
@@ -387,16 +387,24 @@ object TubePlayer {
     /** Shows the picture in [view], a surface or a texture, in place of wherever it was. */
     fun attach(view: View) {
         if (attached === view) return
+        val changing = attached != null
         attached = view
+        val player = exo
         when (view) {
-            is SurfaceView -> exo?.setVideoSurfaceView(view)
-            is TextureView -> exo?.setVideoTextureView(view)
+            is SurfaceView -> player?.setVideoSurfaceView(view)
+            is TextureView -> player?.setVideoTextureView(view)
         }
+        // A new output starts with nothing in it, and a paused video sends no frames: asking for
+        // the frame at the place it stands is what puts the picture in the floating window again.
+        if (changing && player != null && !playing && error == null) player.seekTo(player.currentPosition)
     }
 
     /** [view] is going; if the picture has moved on to another already, that one keeps it. */
     fun detach(view: View) {
-        if (attached === view) attached = null
+        // Only the view the picture is actually in lets go of it: a view that has been replaced
+        // must not clear its successor's output — that is what left the floating window black.
+        if (attached !== view) return
+        attached = null
         when (view) {
             is SurfaceView -> exo?.clearVideoSurfaceView(view)
             is TextureView -> exo?.clearVideoTextureView(view)
@@ -433,6 +441,7 @@ object TubePlayer {
         notice = null
         sleepUntil = null
         clearRepeatRange()
+        looping = false
         fullscreen = false
         locked = false
         app?.let { it.stopService(Intent(it, TubeService::class.java)) }
@@ -451,6 +460,10 @@ object TubePlayer {
         renewedAt = SystemClock.elapsedRealtime()
         error = null
         loading = true
+        if (local) {
+            start(at)
+            return
+        }
         scope.launch {
             try {
                 val fresh = TubeCatalogue.streams(video)
@@ -502,6 +515,10 @@ object TubePlayer {
                 player.play()
             }
             live = player.isCurrentMediaItemLive
+            // A sleep timer whose moment passed while paused is spent, not still waiting.
+            sleepUntil?.let { until ->
+                if (!playing && android.os.SystemClock.elapsedRealtime() >= until) sleepUntil = null
+            }
             if (player.duration != C.TIME_UNSET) durationMs = player.duration
             // While fresh addresses are fetched the player stands idle, but the wait is not over.
             if (state != Player.STATE_IDLE) loading = state == Player.STATE_BUFFERING

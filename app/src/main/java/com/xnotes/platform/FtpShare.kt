@@ -37,14 +37,24 @@ object FtpShare {
         return if (dir.isDirectory) dir else base
     }
 
-    /** This device's address on the Wi-Fi it is on, for the other device to dial; null when it is on none. */
+    /**
+     * This device's address on the Wi-Fi it is on, for the other device to dial; null when it is on
+     * none. The Wi-Fi interface is preferred by name — the mobile-data interface would show an
+     * address no other device on the network could ever reach.
+     */
     fun wifiAddress(): String? = runCatching {
-        val interfaces = NetworkInterface.getNetworkInterfaces()?.toList() ?: emptyList()
-        interfaces
+        val interfaces = (NetworkInterface.getNetworkInterfaces()?.toList() ?: emptyList())
             .filter { runCatching { it.isUp }.getOrDefault(false) && !runCatching { it.isLoopback }.getOrDefault(true) }
-            .flatMap { it.inetAddresses.toList() }
-            .firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
-            ?.hostAddress
+        fun addresses(of: List<NetworkInterface>): List<String> =
+            of.flatMap { it.inetAddresses.toList() }
+                .filterIsInstance<Inet4Address>()
+                .filter { !it.isLoopbackAddress }
+                .mapNotNull { it.hostAddress }
+        val wifi = interfaces.filter {
+            val name = it.name.lowercase(Locale.ROOT)
+            name.startsWith("wlan") || name.startsWith("wifi") || name.startsWith("ap") || name.startsWith("swlan")
+        }
+        (addresses(wifi) + addresses(interfaces)).firstOrNull()
     }.getOrNull()
 
     /** A running share: where it can be reached, the password it wants, and what it hands out. */
@@ -134,13 +144,25 @@ object FtpShare {
                 }
             }
             reply(220, "Xnotes Wi-Fi share")
+            var loggedIn = false
             var line: String? = input.readLine()
             while (line != null && alive) {
                 val cmd = line.substringBefore(' ').uppercase(Locale.ROOT)
                 val arg = line.substringAfter(' ', "").trim()
+                // Nothing is listed, sent or taken until the password on the sender's screen was given.
+                if (!loggedIn && cmd !in setOf("USER", "PASS", "QUIT", "NOOP", "SYST", "FEAT")) {
+                    reply(530, "Log in first: user and password are on the sender's screen")
+                    line = input.readLine()
+                    continue
+                }
                 when (cmd) {
                     "USER" -> reply(331, "Password, please")
-                    "PASS" -> if (arg == password) reply(230, "Logged in") else reply(530, "That is not the password on the sender's screen")
+                    "PASS" -> if (arg == password) {
+                        loggedIn = true
+                        reply(230, "Logged in")
+                    } else {
+                        reply(530, "That is not the password on the sender's screen")
+                    }
                     "SYST" -> reply(215, "UNIX Type: L8")
                     "FEAT" -> {
                         output.write("211-Features\r\n UTF8\r\n EPSV\r\n SIZE\r\n211 End\r\n")

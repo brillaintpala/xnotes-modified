@@ -25,8 +25,8 @@ android {
         applicationId = "com.zui.notes"
         minSdk = 26
         targetSdk = 36
-        versionCode = 86
-        versionName = "0.9.25"
+        versionCode = 87
+        versionName = "0.9.26"
         val allAbis = project.findProperty("allAbis")?.toString()?.toBoolean() == true
         ndk {
             abiFilters += if (allAbis) {
@@ -141,6 +141,8 @@ dependencies {
     implementation(libs.bundles.commonmark)
     implementation(libs.bundles.media3)
     implementation(libs.newpipe.extractor)
+    // FFmpeg itself, for joining a video's picture and sound into one MP4 when it is downloaded.
+    implementation(libs.ffmpeg.kit.min)
     debugImplementation(libs.androidx.ui.tooling)
 
     testImplementation(libs.junit)

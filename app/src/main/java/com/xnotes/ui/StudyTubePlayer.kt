@@ -86,6 +86,7 @@ import androidx.compose.ui.window.PopupProperties
 import com.xnotes.tube.CaptionLanguage
 import com.xnotes.tube.TubeCaptions
 import com.xnotes.tube.TubeDownloads
+import com.xnotes.tube.TubeMp4
 import com.xnotes.tube.TubeFit
 import com.xnotes.tube.TubePlace
 import com.xnotes.tube.TubePlayer
@@ -166,14 +167,14 @@ internal fun StudyTubeOverlay(editor: Editor) {
     }
 }
 
-/** The picture. A window over a note uses a [texture]: a surface of its own could end up behind the note's. */
+/** The picture. A texture in every place: a surface of its own could end up behind the note's, and one kind of output wherever the picture goes means moving it never swaps renderers under a running codec. */
 @Composable
-private fun TubePicture(texture: Boolean, modifier: Modifier) {
+private fun TubePicture(modifier: Modifier) {
     val awake = TubePlayer.playing
     AndroidView(
         modifier = modifier,
         factory = { context ->
-            val view = if (texture) TextureView(context) else SurfaceView(context).apply { setZOrderMediaOverlay(true) }
+            val view: android.view.View = TextureView(context)
             view.also(TubePlayer::attach)
         },
         update = { it.keepScreenOn = awake },
@@ -328,7 +329,7 @@ internal fun StudyTubePlayer(fullscreen: Boolean) {
             TubeFit.FILL -> Modifier.fillMaxSize()
             TubeFit.ZOOM -> max(maxWidth, maxHeight * ratio).let { Modifier.requiredSize(it, it / ratio) }
         }
-        TubePicture(texture = false, picture)
+        TubePicture(picture)
 
         if (TubeCaptions.line.isNotEmpty()) {
             Text(
@@ -430,6 +431,15 @@ internal fun StudyTubePlayer(fullscreen: Boolean) {
                                 val streams = TubePlayer.currentStreams
                                 val video = TubePlayer.video
                                 if (video != null && streams != null) {
+                                    if (TubeMp4.possible(streams)) {
+                                        PillChoice(if (TubeMp4.busy) "MP4: downloading…" else "MP4 · best quality", false) {
+                                            if (!TubeMp4.busy) {
+                                                TubeMp4.download(context, video, streams)
+                                                TubePlayer.notice = "Downloading an MP4…"
+                                            }
+                                            menu = null
+                                        }
+                                    }
                                     if (TubeDownloads.videoPossible(streams)) {
                                         PillChoice("Video file", false) {
                                             TubeDownloads.downloadVideo(context, video, streams)
@@ -452,7 +462,7 @@ internal fun StudyTubePlayer(fullscreen: Boolean) {
                         StudyPill(
                             TubePlayer.sleepUntil?.let { until ->
                                 val left = ((until - android.os.SystemClock.elapsedRealtime()) / 60_000L).toInt() + 1
-                                "Sleep: ${left}m"
+                                if (left > 0) "Sleep: ${left}m" else "Sleep"
                             } ?: "Sleep",
                         ) { menu = PlayerMenu.SLEEP }
                         PillMenu(menu == PlayerMenu.SLEEP, fullscreen, onClose = { menu = null }) {
@@ -544,6 +554,10 @@ internal fun StudyTubePlayer(fullscreen: Boolean) {
                 ) {
                     if (TubeCaptions.note.isNotEmpty()) {
                         Text(TubeCaptions.note, color = Color.White.copy(alpha = 0.85f), fontSize = 11.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    TubeMp4.status?.let { how ->
+                        Text(how, color = Color.White.copy(alpha = 0.85f), fontSize = 11.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Spacer(Modifier.height(4.dp))
                     }
                     Row(
@@ -739,7 +753,7 @@ private fun TubeWindow() {
                 Modifier.fillMaxWidth().aspectRatio(ratio).background(Color.Black).clickable(onClickLabel = "Enlarge") { TubePlayer.enlarge() },
                 contentAlignment = Alignment.Center,
             ) {
-                TubePicture(texture = true, Modifier.fillMaxSize())
+                TubePicture(Modifier.fillMaxSize())
                 if (TubePlayer.error != null) Text("Tap to see what went wrong", color = Color.White, fontSize = 11.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(8.dp))
                 else if (TubePlayer.loading) CircularProgressIndicator(Modifier.size(26.dp), color = NEWPIPE_RED, strokeWidth = 3.dp)
             }
