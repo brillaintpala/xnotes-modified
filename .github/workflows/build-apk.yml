@@ -76,6 +76,7 @@ jobs:
         run: |
           TAG="v0.9.29-notepad-lite"
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          set -o pipefail
           gh release create "$TAG" Notepad-Lite-com.zui.notes.apk \
             --target "${{ github.sha }}" \
             --title "Notepad Lite (com.zui.notes) v0.9.29" \
@@ -83,7 +84,7 @@ jobs:
           - **Study Tube rebuilt into the app** on NewPipe's extractor: search videos, playlists and channels, AI Study Gate, and a small window that plays over your notes, in the background and with the screen off
           - **Player**: quality and soundtrack choice, \`0.5x\`–\`2.0x\` speed, translated subtitles and dubbing, Fit/Fill/Zoom, Loop, Lock, and sponsor skipping
           - **NVIDIA AI Assistant**: model picker with search, withdrawn models replaced and models your account cannot use answered by stand-ins, a chat that stays above the keyboard, and answers that are kept when the connection breaks
-          - **The key is accepted when it is good**: the check no longer calls a good key refused when the picked model is one the account may not use — the probe asks another model before judging, retries when the network hiccups, and says exactly what NVIDIA answered. A pasted key with quotes or "Bearer " around it is cleaned too
+          - **The key is accepted when it is good**: the check no longer calls a good key refused when the picked model is one the account may not use — the probe asks another model before judging, retries when the network hiccups, and says exactly what NVIDIA answered. A pasted key with quotes or \"Bearer \" around it is cleaned too
           - **Deleting a download is destructive again**: clearing the list deletes the downloaded files, videos included, as the delete dialog always said it would
           - **The Downloads section shows every download live** — videos, MP4 joins, soundtracks, anything, not only PDFs: what each one is busy with, its progress, and a finished video can be played right from the list with the built-in player. Cancelling one from the list truly cancels it
           - **YouTube downloads are real MP4s now**: the best picture and the best sound are fetched apart and joined by FFmpeg into one MP4 at the best quality up to 1080p — the yt-dlp way, saved in Downloads/Xnotes
@@ -104,7 +105,10 @@ jobs:
           - **Study Tube stays off until an NVIDIA key verifies** — a missing or refused key plays nothing, and a model that does not answer says so instead of hanging on "Connecting"
           - **Triple-tap Notepad** in the top-right corner for the secret menu: GitHub PDF Importer, Pull from Web (every open-slum.org library), Study Tube, and Downloads
 
-          $INSTALL_NOTE"
+          $INSTALL_NOTE" 2>&1 | tee publish_lite.log || {
+            echo "::error::publish-lite: $(tail -n 20 publish_lite.log | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"
+            exit 1
+          }
 
       - name: Publish Separate All-Versions GitHub Release
         # Other branches only build and test: publishing replaces the release people download.
@@ -122,4 +126,7 @@ jobs:
           - **Built-in file explorer**, every open-slum.org library in Pull from Web, an in-app camera on Open Camera's capture path, and Study Tube gated on an NVIDIA API key
           - **NVIDIA AI Assistant** with a searchable model picker, stand-ins for models your account cannot use, offline KaTeX v0.19.1, PDF Importer, and split-screen \`+\` picker
 
-          $INSTALL_NOTE"
+          $INSTALL_NOTE" 2>&1 | tee publish_all.log || {
+            echo "::error::publish-all: $(tail -n 20 publish_all.log | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"
+            exit 1
+          }
