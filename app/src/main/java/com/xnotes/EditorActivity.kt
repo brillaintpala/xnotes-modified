@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -92,6 +93,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.IntentCompat
 import androidx.core.view.WindowInsetsCompat
@@ -99,6 +101,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import com.xnotes.R
 import com.xnotes.canvas.StylusButtonLatch
+import com.xnotes.tube.TubePlayer
 import com.xnotes.ui.DialogButton
 import com.xnotes.ui.Editor
 import com.xnotes.ui.Toolbar
@@ -168,6 +171,7 @@ class EditorActivity : ComponentActivity() {
         com.xnotes.platform.TemplateLibrary.init(this)
         com.xnotes.ui.AudioPlayback.init(this)
         com.xnotes.ui.AudioRecording.init(this)
+        com.xnotes.platform.BackgroundDownloadManager.init(this)
         setTheme(com.xnotes.R.style.Theme_Xnotes) // leave the launch theme behind
         applyFullscreen(!deviceHasDisplayCutout(this)) // provisional; reconciled once the editor loads prefs
         // The intent that started the task comes back whenever Android rebuilds it, from a saved state
@@ -194,7 +198,8 @@ class EditorActivity : ComponentActivity() {
             val context = LocalContext.current
             // The tabs hear of every document the panes show, the restored session's included.
             val ed = remember { Editor(context).also { editor = it; it.tabs } }
-            LaunchedEffect(ed.fullscreen) { applyFullscreen(ed.fullscreen) }
+            // A Study Tube video over the whole screen hides the bars too, and leaves them as they were.
+            LaunchedEffect(ed.fullscreen, TubePlayer.fullscreen) { applyFullscreen(ed.fullscreen || TubePlayer.fullscreen) }
             LaunchedEffect(ed.palette.desk, ed.palette.isDark) { tintSystemBars(ed.palette.desk.toComposeColor().toArgb(), light = !ed.palette.isDark) }
             var ready by remember { mutableStateOf(false) }
             // The Classic icon launches on its glitch loader instead of holding the system splash.
@@ -233,6 +238,7 @@ class EditorActivity : ComponentActivity() {
                                 com.xnotes.ui.XnotesLoader()
                             }
                         }
+                        com.xnotes.ui.StudyTubeOverlay(ed)
                         com.xnotes.ui.EyedropperOverlay()
                     }
                 }
@@ -306,7 +312,7 @@ class EditorActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus) StylusButtonLatch.releaseKey() // a held pen key's key-up may not come back to this window
-        if (hasFocus && editor?.fullscreen == true) applyFullscreen(true) // re-hide transient bars after they swipe in
+        if (hasFocus && (editor?.fullscreen == true || TubePlayer.fullscreen)) applyFullscreen(true) // re-hide transient bars after they swipe in
     }
 
     override fun onPause() {
@@ -319,15 +325,17 @@ class EditorActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    // Playback never goes on with xnotes off screen; a split window that only lost focus is still on it.
+    // A note's playback never goes on with xnotes off screen; a split window that only lost focus is still on it.
     override fun onStart() {
         super.onStart()
+        TubePlayer.setHidden(false)
         editor?.returnedToApp()
     }
 
     override fun onStop() {
         super.onStop()
         com.xnotes.ui.AudioPlayback.pause()
+        TubePlayer.setHidden(true) // a lecture does go on, as sound alone
         // The last moment Android lets a foreground service start, which a PDF's export runs under.
         editor?.leftApp()
     }
@@ -397,6 +405,7 @@ private fun EditorScreen(
     // Backstage is the root of the stack; the editor is pushed on top only when a note is open
     // (editor.noteOpen). Every launch starts on backstage.
     var backstageView by remember { mutableStateOf(com.xnotes.ui.BackstageView.HOME) }
+    var ftpShare by remember { mutableStateOf(false) }
     var showShareChooser by remember { mutableStateOf(false) }
     var guardAction by remember { mutableStateOf<GuardRequest?>(null) }
     var pendingAfterSave by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -504,6 +513,21 @@ private fun EditorScreen(
     }
     val exportPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { exportPicked(it) }
     val exportZipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { exportPicked(it) }
+
+    // The built-in file explorer stands in for the system pickers: where an export lands (Save) and
+    // which device files come in as notes (Import). A destination is a plain file the sheet creates.
+    var devicePick by remember { mutableStateOf<com.xnotes.ui.DevicePick?>(null) }
+    val saveTempTo: (String) -> Unit = { dest ->
+        val temp = pendingExportTemp; pendingExportTemp = null
+        if (temp != null) {
+            val ok = runCatching {
+                resolver.openOutputStream(android.net.Uri.parse(dest))
+                    ?.use { o -> temp.inputStream().use { it.copyTo(o) } } != null
+            }.getOrDefault(false)
+            editor.message = if (ok) context.getString(R.string.exported_pdf) else context.getString(R.string.err_export_pdf)
+            temp.delete() // discard the temp whether saved or not
+        }
+    }
 
     // Save a copy of an explorer file (a note or a canvas) elsewhere.
     val saveCopyLauncher = rememberLauncherForActivityResult(
@@ -741,33 +765,12 @@ private fun EditorScreen(
         }
     }
 
-    // A photo the camera app is taking, into a cache file handed to it, for the pane that asked.
-    var pendingPhoto by remember { mutableStateOf<Pair<Editor, java.io.File>?>(null) }
-    val takePhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
-        val (pane, file) = pendingPhoto ?: return@rememberLauncherForActivityResult
-        pendingPhoto = null
-        scope.launch {
-            val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                (if (taken) runCatching { file.readBytes() }.getOrNull() else null).also { file.delete() }
-            }
-            if (bytes == null || bytes.isEmpty()) return@launch
-            if (pane.canvasOpen) pane.infinite.insertImage(bytes) else pane.insertImageAt(bytes, null)
-        }
-    }
+    // The pane a photo is being taken for. The in-app camera shoots it (falling back to the
+    // device's camera app from inside the overlay), and it lands here as JPEG bytes.
+    var cameraFor by remember { mutableStateOf<Editor?>(null) }
 
     fun takePhoto(pane: Editor) {
-        val file = runCatching {
-            val dir = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
-            java.io.File(dir, "photo-${System.currentTimeMillis()}.jpg")
-        }.getOrNull() ?: return
-        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        pendingPhoto = pane to file
-        try {
-            takePhotoLauncher.launch(uri)
-        } catch (_: android.content.ActivityNotFoundException) {
-            pendingPhoto = null
-            pane.message = context.getString(R.string.err_no_camera)
-        }
+        cameraFor = pane
     }
 
     // An image picked for the infinite canvas: read the bytes and hand them straight over.
@@ -1023,15 +1026,29 @@ private fun EditorScreen(
         if (pages.isEmpty()) return
         runPdfExport(from.title, shareDir = false,
             render = { o, prog, cancel -> from.exportPagesToPdf(pages, o, prog, cancel) },
-            onReady = { temp -> pendingExportTemp = temp; savePdfLauncher.launch("${from.title}.pdf") })
+            onReady = { temp -> pendingExportTemp = temp; devicePick = com.xnotes.ui.DevicePick.Save("${from.title}.pdf", saveTempTo) })
     }
 
     // One page -> a single PNG (CreateDocument); several -> a folder the user picks (one PNG per page).
     fun savePagesAsImages(from: Editor, pages: List<Int>) {
         if (pages.isEmpty()) return
         pendingExportPages = PendingPages(from, pages)
-        if (pages.size == 1) savePageImageLauncher.launch("%s-p%02d.png".format(from.title, pages[0] + 1))
-        else savePagesImagesTreeLauncher.launch(null)
+        if (pages.size == 1) {
+            val name = "%s-p%02d.png".format(from.title, pages[0] + 1)
+            devicePick = com.xnotes.ui.DevicePick.Save(name) { dest ->
+                val pending = pendingExportPages; pendingExportPages = null
+                val index = pending?.pages?.firstOrNull()
+                if (pending != null && index != null) {
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        val ok = runCatching {
+                            val png = pending.editor.pageImagePng(index) ?: return@runCatching false
+                            resolver.openOutputStream(android.net.Uri.parse(dest))?.use { it.write(png) } != null
+                        }.getOrDefault(false)
+                        if (!ok) editor.message = context.getString(R.string.err_save_image)
+                    }
+                }
+            }
+        } else savePagesImagesTreeLauncher.launch(null)
     }
 
     // Every shortcut acts on the focused pane, so the same KeyActions serve both of them.
@@ -1045,7 +1062,7 @@ private fun EditorScreen(
                 val from = editor.active
                 runPdfExport(from.title, shareDir = false,
                     render = { o, prog, cancel -> from.exportPdf(o, prog, cancel) },
-                    onReady = { temp -> pendingExportTemp = temp; savePdfLauncher.launch("${from.title}.pdf") })
+                    onReady = { temp -> pendingExportTemp = temp; devicePick = com.xnotes.ui.DevicePick.Save("${from.title}.pdf", saveTempTo) })
             },
             preferences = { backstageView = com.xnotes.ui.BackstageView.PREFERENCES; goHome() },
             fullscreen = onToggleFullscreen,
@@ -1091,6 +1108,7 @@ private fun EditorScreen(
     // inset. Insets are consumed below so inner imePadding only adds what the bars don't cover.
     val contentInsets = if (fullscreen) WindowInsets(0, 0, 0, 0) else WindowInsets.systemBars
     Scaffold(
+        modifier = Modifier.onFocusChanged { editor.focusHeld = it.hasFocus },
         snackbarHost = { SnackbarHost(snackbar, Modifier.windowInsetsPadding(WindowInsets.ime.exclude(contentInsets))) },
         contentWindowInsets = contentInsets,
     ) { inner ->
@@ -1111,7 +1129,22 @@ private fun EditorScreen(
                 onImportCodeTheme = importCodeTheme,
                 onImportFont = importFont,
                 onBackup = backup,
-                onImportPdf = { importPdfLauncher.launch(arrayOf("application/pdf")) },
+                onImportPdf = {
+                    devicePick = com.xnotes.ui.DevicePick.Import { files ->
+                        when {
+                            files.size == 1 -> editor.requestImport(files[0].nameWithoutExtension, android.net.Uri.fromFile(files[0]).toString())
+                            else -> editor.requestImports(files.map { com.xnotes.ui.PendingImport(it.nameWithoutExtension, android.net.Uri.fromFile(it).toString()) })
+                        }
+                        if (files.isNotEmpty()) {
+                            backstageView = com.xnotes.ui.BackstageView.HOME
+                            editor.tabs.showHome() // land on backstage to name the single pick, or to run the batch
+                        }
+                    }
+                },
+                onOpenVideos = {
+                    devicePick = com.xnotes.ui.DevicePick.Import(onPicked = {}, videosFirst = true)
+                },
+                onFtpShare = { ftpShare = true },
                 onOpenFile = { uri -> openTreeFile(uri) },
                 onPickRoot = { pickRootLauncher.launch(null) },
                 // A PDF is shared as the file it is; only a note or a canvas has a second form to offer.
@@ -1123,11 +1156,20 @@ private fun EditorScreen(
                         showShareChooser = true
                     }
                 },
-                onSaveCopyFile = { uri -> pendingSaveCopyUri = uri; saveCopyLauncher.launch("${stemOf(uri)}${kindOf(uri).suffix}") },
+                onSaveCopyFile = { uri ->
+                    pendingSaveCopyUri = uri
+                    devicePick = com.xnotes.ui.DevicePick.Save("${stemOf(uri)}${kindOf(uri).suffix}") { dest ->
+                        val src = pendingSaveCopyUri; pendingSaveCopyUri = null
+                        if (src != null) {
+                            runCatching { resolver.openOutputStream(android.net.Uri.parse(dest))?.use { o -> editor.copyFileTo(src, o) } }
+                                .onFailure { editor.message = context.getString(R.string.err_save_copy) }
+                        }
+                    }
+                },
                 onExportFilePdf = { uri ->
                     runPdfExport(stemOf(uri), shareDir = false, counting = countingOf(uri),
                         render = { o, prog, cancel -> editor.exportFileToPdf(uri, o, prog, cancel) },
-                        onReady = { temp -> pendingExportTemp = temp; savePdfLauncher.launch("${stemOf(uri)}.pdf") })
+                        onReady = { temp -> pendingExportTemp = temp; devicePick = com.xnotes.ui.DevicePick.Save("${stemOf(uri)}.pdf", saveTempTo) })
                 },
                 onOpenSplit = { first, second -> guardedAll { openSplit(first, second) } },
                 onShareFiles = { uris -> shareFiles(uris) },
@@ -1142,8 +1184,11 @@ private fun EditorScreen(
                 onExportPdfs = { picked, name, onStarted ->
                     pendingPdfs = PendingPdfs(picked, onStarted)
                     val lone = com.xnotes.ui.lonePdf(picked)
-                    if (lone != null) exportPdfLauncher.launch("${com.xnotes.core.util.DocumentKind.stripSuffix(lone.name)}.pdf")
-                    else exportZipLauncher.launch("$name.zip")
+                    devicePick = if (lone != null) {
+                        com.xnotes.ui.DevicePick.Save("${com.xnotes.core.util.DocumentKind.stripSuffix(lone.name)}.pdf") { exportPicked(android.net.Uri.parse(it)) }
+                    } else {
+                        com.xnotes.ui.DevicePick.Save("$name.zip") { exportPicked(android.net.Uri.parse(it)) }
+                    }
                 },
                 onImportTemplate = { importTemplateLauncher.launch(arrayOf("*/*")) },
                 onTemplateFromImage = { kind ->
@@ -1313,7 +1358,8 @@ private fun EditorScreen(
                 Box(Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxSize()) {
                         if (com.xnotes.ui.stripShown(tabs, editor.tray)) com.xnotes.ui.TabBar(editor, tabBar, onClose = ::closeTabs)
-                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                        // The keyboard over the AI sheet is the sheet's: the panes behind it would only be redrawn at every step of its way up.
+                        Box(Modifier.weight(1f).fillMaxWidth().then(if (aiSheetOpen) Modifier.consumeWindowInsets(WindowInsets.ime) else Modifier)) {
                             CompositionLocalProvider(
                                 com.xnotes.ui.LocalClosePaneLabel provides if (tabs.enabled) R.string.tab_out_of_split else R.string.close_pane,
                             ) { SplitHost(editor, actions) }
@@ -1347,6 +1393,27 @@ private fun EditorScreen(
                             onDismiss = { splitPickerPane = null },
                         )
                     }
+                    cameraFor?.let { pane ->
+                        com.xnotes.ui.AiCameraOverlay(
+                            onCaptured = { bmp ->
+                                cameraFor = null
+                                scope.launch {
+                                    val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        runCatching {
+                                            java.io.ByteArrayOutputStream().use { o ->
+                                                bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, o)
+                                                o.toByteArray()
+                                            }
+                                        }.getOrNull()
+                                    }
+                                    if (bytes != null && bytes.isNotEmpty()) {
+                                        if (pane.canvasOpen) pane.infinite.insertImage(bytes) else pane.insertImageAt(bytes, null)
+                                    }
+                                }
+                            },
+                            onCancel = { cameraFor = null },
+                        )
+                    }
                     aiCropFrame?.let { frame ->
                         com.xnotes.ui.AiCropOverlay(
                             frame = frame,
@@ -1369,6 +1436,44 @@ private fun EditorScreen(
                 }
             }
         }
+    }
+    // The built-in file explorer and the camera are full-screen overlays, drawn at the screen's top
+    // level so import and export work from the backstage and the secret menu too — not only over an
+    // open note. (Inside the panes' own box they never appeared where the file menus are used.)
+    devicePick?.let { pick ->
+        com.xnotes.ui.DeviceFilesSheet(
+            pick,
+            onDismiss = { devicePick = null },
+            onPlayVideo = { file ->
+                devicePick = null
+                com.xnotes.tube.TubePlayer.openLocal(context, file)
+            },
+        )
+    }
+
+    if (ftpShare) {
+        com.xnotes.ui.FtpShareSheet(onDismiss = { ftpShare = false })
+    }
+    cameraFor?.let { pane ->
+        com.xnotes.ui.AiCameraOverlay(
+            onCaptured = { bmp ->
+                cameraFor = null
+                scope.launch {
+                    val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching {
+                            java.io.ByteArrayOutputStream().use { o ->
+                                bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, o)
+                                o.toByteArray()
+                            }
+                        }.getOrNull()
+                    }
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        if (pane.canvasOpen) pane.infinite.insertImage(bytes) else pane.insertImageAt(bytes, null)
+                    }
+                }
+            },
+            onCancel = { cameraFor = null },
+        )
     }
     // A PDF another app has written to since xnotes last did: which version it opens as is asked first.
     listOfNotNull(editor, editor.secondary).forEach { pane ->
@@ -1554,6 +1659,14 @@ private class ExportProgress(val done: Int, val total: Int, val counting: String
         /** What a document of [kind] counts on its way out. */
         fun countingFor(kind: com.xnotes.core.util.DocumentKind): String =
             if (kind == com.xnotes.core.util.DocumentKind.CANVAS) "item" else "page"
+    }
+}
+
+/** Tells [onTouch] of every touch that reaches the page itself, watched on the way in and never consumed. */
+private fun Modifier.onPageTouch(editor: Editor, onTouch: () -> Unit): Modifier = pointerInput(editor) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        onTouch()
     }
 }
 
@@ -1847,6 +1960,18 @@ private fun EditorPane(
     LaunchedEffect(focused, editor.noteOpen) {
         if (focused && editor.noteOpen) runCatching { focusRequester.requestFocus() }
     }
+    // Focus that lands nowhere (a field closing, a tab switch, a return to the app) comes back here.
+    val focusLost = LocalWindowInfo.current.isWindowFocused && !app.focusHeld
+    LaunchedEffect(focused, editor.noteOpen, focusLost) {
+        if (focused && editor.noteOpen && focusLost) runCatching { focusRequester.requestFocus() }
+    }
+    // A touch on the page takes the keyboard back from a field, unless the page is taking typing itself.
+    val pageTakesKeys = {
+        val canvas = editor.canvasOpen
+        val typing = if (canvas) editor.infinite.editingField != null || editor.infinite.surfaces.hasFocus()
+        else editor.editingField != null || editor.surfaces.hasFocus()
+        if (!typing) runCatching { focusRequester.requestFocus() }
+    }
     val takeFocus = Modifier.pointerInput(editor) {
         awaitPointerEventScope {
             while (true) {
@@ -1888,7 +2013,7 @@ private fun EditorPane(
                     Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
                         AndroidView(
                             factory = { detached(canvas.surfaces) },
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize().onPageTouch(editor, pageTakesKeys),
                             update = { canvas.view.publish() },
                         )
                         canvas.editingField?.let { field ->
@@ -1953,7 +2078,7 @@ private fun EditorPane(
                             Box(Modifier.fillMaxSize().then(if (glassShown) Modifier.glassSource(backdrop) else Modifier)) {
                                 AndroidView(
                                     factory = { detached(editor.surfaces) },
-                                    modifier = Modifier.fillMaxSize(),
+                                    modifier = Modifier.fillMaxSize().onPageTouch(editor, pageTakesKeys),
                                     update = { editor.view.requestRender() }, // repaint on (re)attach so a push never flashes blank
                                 )
                             }
@@ -1981,6 +2106,8 @@ private fun EditorPane(
                             com.xnotes.ui.FlowTableMenu(editor)
                             com.xnotes.ui.TableChrome(editor)
                             ZoomPill(editor)
+                            // Find in document: the floating bar, over the page and out of the way.
+                            com.xnotes.ui.FindBar(editor, Modifier.align(Alignment.TopCenter))
                         }
                     }
                     // The panel follows the toolbar: floating beside a floating bar, docked beside a docked one.

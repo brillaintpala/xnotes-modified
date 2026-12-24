@@ -204,6 +204,10 @@ fun Backstage(
     view: BackstageView,
     onSelectView: (BackstageView) -> Unit,
     onImportPdf: () -> Unit,
+    /** Open the built-in video player's file explorer: browse this device's videos and play one. */
+    onOpenVideos: () -> Unit = {},
+    /** Open Wi-Fi share: send files to, or take files from, another device on the same network over FTP. */
+    onFtpShare: () -> Unit = {},
     onOpenFile: (String) -> Unit,
     onPickRoot: () -> Unit,
     onShareFile: (String) -> Unit,
@@ -237,6 +241,8 @@ fun Backstage(
         openFile = onOpenFile,
         pickRoot = onPickRoot,
         importPdf = { if (editor.browseRoot != null) onImportPdf() else onPickRoot() },
+        openVideos = onOpenVideos,
+        ftpShare = onFtpShare,
         shareFile = onShareFile,
         shareFiles = onShareFiles,
         saveCopyFile = onSaveCopyFile,
@@ -842,6 +848,8 @@ private fun NewItemMenuItems(
     onClose: () -> Unit,
     onCreateMode: (CreateMode) -> Unit,
     onImportPdf: () -> Unit,
+    onOpenVideos: () -> Unit = {},
+    onFtpShare: () -> Unit = {},
 ) {
     val tint = LocalPalette.current.accent.toComposeColor()
     // Taller and larger than a plain row: this is the explorer's primary create affordance.
@@ -855,6 +863,8 @@ private fun NewItemMenuItems(
     item(XnotesIcons.edit, stringResource(R.string.new_note_menu)) { onCreateMode(CreateMode.FILE) }
     item(XnotesIcons.canvas, stringResource(R.string.new_canvas_menu)) { onCreateMode(CreateMode.CANVAS) }
     item(XnotesIcons.importDoc, stringResource(R.string.import_pdf)) { onImportPdf() }
+    item(XnotesIcons.play, "Videos") { onOpenVideos() }
+    item(XnotesIcons.link, "Wi-Fi share") { onFtpShare() }
     item(XnotesIcons.newFolder, stringResource(R.string.new_folder_menu)) { onCreateMode(CreateMode.FOLDER) }
 }
 
@@ -863,6 +873,10 @@ private class ExplorerCalls(
     val openFile: (String) -> Unit,
     val pickRoot: () -> Unit,
     val importPdf: () -> Unit,
+    /** Opens the built-in video player's explorer. */
+    val openVideos: () -> Unit = {},
+    /** Opens Wi-Fi share between two devices. */
+    val ftpShare: () -> Unit = {},
     val shareFile: (String) -> Unit,
     val shareFiles: (List<String>) -> Unit,
     val saveCopyFile: (String) -> Unit,
@@ -901,6 +915,8 @@ private fun CreateButton(
     exporting: Boolean,
     onCreateMode: (CreateMode) -> Unit,
     onImportPdf: () -> Unit,
+    onOpenVideos: () -> Unit = {},
+    onFtpShare: () -> Unit = {},
     onExport: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -923,7 +939,7 @@ private fun CreateButton(
             )
         }
         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            NewItemMenuItems({ menuOpen = false }, onCreateMode, onImportPdf)
+            NewItemMenuItems({ menuOpen = false }, onCreateMode, onImportPdf, onOpenVideos = onOpenVideos, onFtpShare = onFtpShare)
         }
     }
 }
@@ -971,7 +987,7 @@ private fun ExplorerSection(
                 }
                 Spacer(Modifier.weight(1f))
                 DownloadStatusPill(
-                    onClick = onOpenRepoImport,
+                    onClick = { showDownloadsNext(); onOpenRepoImport() },
                     modifier = Modifier.padding(end = 8.dp),
                 )
                 Text(
@@ -1830,7 +1846,7 @@ private fun ExplorerSection(
                     Box(Modifier.floatingBacking(liftNow, CircleShape, floatFill, floatEdge)) {
                         ExplorerIcon(XnotesIcons.more, stringResource(R.string.more)) { moreOpen = true }
                         DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                            NewItemMenuItems({ moreOpen = false }, onCreateMode, calls.importPdf)
+                            NewItemMenuItems({ moreOpen = false }, onCreateMode, calls.importPdf, calls.openVideos, calls.ftpShare)
                             MenuDivider()
                             clipboard?.let { clip ->
                                 MenuItem(pluralStringResource(R.plurals.paste_items_here, clip.entries.size, clip.entries.size), XnotesIcons.paste, onClick = { moreOpen = false; paste(clip) })
@@ -1842,7 +1858,7 @@ private fun ExplorerSection(
                     }
                     Spacer(Modifier.width(4.dp))
                     DownloadStatusPill(
-                        onClick = onOpenRepoImport,
+                        onClick = { showDownloadsNext(); onOpenRepoImport() },
                         modifier = Modifier.padding(end = 4.dp),
                     )
                     Text(
@@ -1946,6 +1962,8 @@ private fun ExplorerSection(
             exporting = selection.isNotEmpty(),
             onCreateMode = onCreateMode,
             onImportPdf = calls.importPdf,
+            onOpenVideos = calls.openVideos,
+            onFtpShare = calls.ftpShare,
             onExport = {
                 val picked = selection.toList()
                 // A lone folder zips under its own name, anything else under the folder it was picked in.
@@ -1964,9 +1982,16 @@ private fun ExplorerSection(
         // Asked once for all of them: each stays a PDF, or each becomes a note.
         fun land(asPdf: Boolean) {
             scope.launch {
+                if (editor.importing) return@launch // a second tap, with the first lot already landing
                 val n = editor.commitImportsAsync(root, currentDocId, asPdf)
                 refreshKey++
-                if (n > 0) editor.message = context.resources.getQuantityString(R.plurals.imported_pdfs, n, n)
+                val all = pendingImports.size
+                when {
+                    n == all || n > 0 && editor.importStopped -> editor.message = context.resources.getQuantityString(R.plurals.imported_pdfs, n, n)
+                    editor.importStopped -> Unit
+                    n > 0 -> editor.message = context.getString(R.string.import_progress, n, all)
+                    else -> editor.message = context.getString(if (editor.lastImportError == PdfOpenError.PASSWORD) R.string.err_pdf_password else R.string.err_save_that_note)
+                }
             }
         }
         // The Preferences answer stands in for the question when one is set.

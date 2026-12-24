@@ -81,7 +81,8 @@ import com.xnotes.ui.theme.toComposeColor
 internal fun SearchTab(editor: Editor) {
     DisposableEffect(editor) {
         editor.openSearchSession()
-        onDispose { editor.closeSearchSession() }
+        // The find bar over the document may still be searching; the session outlives this tab then.
+        onDispose { if (!editor.findBarOpen) editor.closeSearchSession() }
     }
     val focusManager = LocalFocusManager.current
     val results = editor.searchResults

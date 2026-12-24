@@ -12,6 +12,12 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # Closes the notes of both releases. Without a keystore every run signs with a debug key of its own.
+      INSTALL_NOTE: |-
+        **Uninstall the older version first.** Every build is signed with a key of its own, so this one does not install over another. Uninstalling deletes the app's settings, AI chats and NVIDIA key, and your notes as well if the home screen says "App storage". To keep those, select them in each folder, tap More → Share, and check that the copies open.
+
+        The APK contains NewPipeExtractor and is distributed as a whole under the GPL-3.0. Its source is the code at this tag.
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -38,9 +44,7 @@ jobs:
         run: |
           set -o pipefail
           ./gradlew testDebugUnitTest assembleRelease --no-daemon 2>&1 | tee gradle_build.log || {
-            grep -E "^e: |FAILURE:|Exception|Error" gradle_build.log | tail -n 20 | while IFS= read -r line; do
-              echo "::error::$line"
-            done
+            echo "::error::$(grep -E "^e: |FAILURE:|FAILED|Exception|Error|ERROR|Missing class|Could not |went wrong" gradle_build.log | tail -n 40 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"
             exit 1
           }
 
@@ -51,9 +55,7 @@ jobs:
         run: |
           set -o pipefail
           ./gradlew assembleRelease -PallAbis=true --no-daemon 2>&1 | tee gradle_all_build.log || {
-            grep -E "^e: |FAILURE:|Exception|Error" gradle_all_build.log | tail -n 20 | while IFS= read -r line; do
-              echo "::error::$line"
-            done
+            echo "::error::$(grep -E "^e: |FAILURE:|FAILED|Exception|Error|ERROR|Missing class|Could not |went wrong" gradle_all_build.log | tail -n 40 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"
             exit 1
           }
           cp app/build/outputs/apk/release/app-release.apk Notepad-All-Versions-com.zui.notes.apk
@@ -67,29 +69,66 @@ jobs:
             Notepad-All-Versions-com.zui.notes.apk
 
       - name: Publish Lite GitHub Release
+        # Other branches only build and test: publishing replaces the release people download.
+        if: github.ref_name == github.event.repository.default_branch || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v0.9.17-notepad-lite"
+          TAG="v0.9.30-notepad-lite"
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          set -o pipefail
           gh release create "$TAG" Notepad-Lite-com.zui.notes.apk \
             --target "${{ github.sha }}" \
-            --title "Notepad Lite (com.zui.notes) v0.9.17" \
+            --title "Notepad Lite (com.zui.notes) v0.9.30" \
             --notes "Optimized **Notepad Lite** release APK (\`com.zui.notes\`, \`arm64-v8a\` + \`armeabi-v7a\`):
-          - **High performance**: R8-minified, resource-shrunk release build with ART baseline profiles enabled
-          - **Triple-tap Notepad** in top-right corner for secret menu: GitHub PDF Importer, Pull from Web (\`annas-archive.is\`), Study Tube, **NewPipe-style Offline Video Player**, and Downloads
-          - **NVIDIA AI Assistant** with SSE streaming, offline KaTeX v0.19.1, and split-screen \`+\` picker"
+          - **Study Tube rebuilt into the app** on NewPipe's extractor: search videos, playlists and channels, AI Study Gate, and a small window that plays over your notes, in the background and with the screen off
+          - **Player**: quality and soundtrack choice, \`0.5x\`–\`2.0x\` speed, translated subtitles and dubbing, Fit/Fill/Zoom, Loop, Lock, and sponsor skipping
+          - **NVIDIA AI Assistant**: model picker with search, withdrawn models replaced and models your account cannot use answered by stand-ins, a chat that stays above the keyboard, and answers that are kept when the connection breaks
+          - **Wi-Fi share truly works now**: starting the share now actually shows the address and password on the sending phone — the screen updates the moment the server starts, and both tabs show where to find them. The Receive side says step by step where the address and password come from, and the sheet scrolls above the keyboard so the fields are never hidden. Five wrong passwords end a connection, so the 4-digit code cannot be guessed forever
+          - **The NVIDIA key stays on the device**: it is excluded from cloud backups and device-to-device transfers — a new phone gets it only when you type it in yourself
+          - **The key is accepted when it is good**: the check no longer calls a good key refused when the picked model is one the account may not use — the probe asks another model before judging, retries when the network hiccups, and says exactly what NVIDIA answered. A pasted key with quotes or \"Bearer \" around it is cleaned too
+          - **Deleting a download is destructive again**: clearing the list deletes the downloaded files, videos included, as the delete dialog always said it would
+          - **The Downloads section shows every download live** — videos, MP4 joins, soundtracks, anything, not only PDFs: what each one is busy with, its progress, and a finished video can be played right from the list with the built-in player. Cancelling one from the list truly cancels it
+          - **YouTube downloads are real MP4s now**: the best picture and the best sound are fetched apart and joined by FFmpeg into one MP4 at the best quality up to 1080p — the yt-dlp way, saved in Downloads/Xnotes
+          - **The floating window's frames are fixed**: the picture no longer goes black or freezes when the video moves between the pane, the whole screen and the small window, and a paused video shows its frame again at once
+          - **Local videos play again**: device videos were failing to open through the wrong data source — fixed, with the same player, controls and floating window
+          - **Bug sweep**: the FTP share now truly asks for its password before handing anything out, the shown address is always the Wi-Fi one, the find bar survives the side panel closing, a broken local video restarts its file instead of asking YouTube, and the sleep timer never counts below zero
+          - **Wi-Fi share** — send files straight to another device on the same Wi-Fi over FTP, no hotspot and no internet: the sender runs a small server on its phone and the receiver connects from this app or any FTP app. It is in the explorer's menu, as **Wi-Fi share**
+          - **Continue watching** — Study Tube's home now shows the videos you have begun, with how far each got; one tap carries it on from there, and a finished video leaves the row
+          - **Find in document** — on a phone the search button now opens a find bar floating over the note: type, and every match is tinted on the pages with previous/next between them and a count of where you stand. It searches the words of imported PDFs too
+          - **Download any YouTube video** from the player: the video file with sound, or the soundtrack alone — it lands in the Downloads tab and the file explorer like any other file
+          - **Built-in video player** for the device's own videos: New → Videos in the explorer, or the Videos button in the file explorer's sheet — same picture, same controls, same small window over your notes
+          - **Player additions**: a sleep timer, and A–B repeat to drill one part of a lesson
+          - **Playback fixed**: looping no longer freezes on the last frame, H.264 is preferred so AV1 stutter is gone, and the picture can no longer lose its surface
+          - **AI chat fixed**: a finished answer no longer jumps back to its start under the reader
+          - **Built-in file explorer** for import and export — app and shared storage browsed in the app, no external picker apps
+          - **Pull from Web opens every library on open-slum.org** — Anna's Archive, Library Genesis, Z-Library, Sci-Hub, Randombook and more, with their external download servers allowed and distraction sites blocked
+          - **In-app camera** on Open Camera's capture path: preview, tap-to-focus, flash and a shutter without leaving the app
+          - **Study Tube stays off until an NVIDIA key verifies** — a missing or refused key plays nothing, and a model that does not answer says so instead of hanging on "Connecting"
+          - **Triple-tap Notepad** in the top-right corner for the secret menu: GitHub PDF Importer, Pull from Web (every open-slum.org library), Study Tube, and Downloads
+
+          $INSTALL_NOTE" 2>&1 | tee publish_lite.log || {
+            echo "::error::publish-lite: $(tail -n 20 publish_lite.log | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"
+            exit 1
+          }
 
       - name: Publish Separate All-Versions GitHub Release
+        # Other branches only build and test: publishing replaces the release people download.
+        if: github.ref_name == github.event.repository.default_branch || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v0.9.17-notepad-all-versions"
+          TAG="v0.9.30-notepad-all-versions"
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$TAG" Notepad-All-Versions-com.zui.notes.apk \
             --target "${{ github.sha }}" \
-            --title "Notepad All Versions (com.zui.notes) v0.9.17" \
+            --title "Notepad All Versions (com.zui.notes) v0.9.30" \
             --notes "Universal **All-Versions** release APK (\`com.zui.notes\`) supporting all PDFium-compatible Android ABIs (\`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`, Android 8.0–16):
-          - **Native NewPipe-style Offline Video Player** in the 3-tap secret menu (**Video Player** tab): double-tap \`-10s\`/\`+10s\` seek, swipe left for brightness, swipe right for volume, playback speed (\`0.5x\`–\`2.0x\`), Fit/Fill/Zoom resize, Loop, Screen Lock, and local downloaded video picker
-          - **Study Tube** with AI Study Gate, live caption translation, and TTS dubbing
-          - **NVIDIA AI Assistant**, offline KaTeX v0.19.1, PDF Importer, and split-screen \`+\` picker"
+          - **Study Tube rebuilt into the app** on NewPipe's extractor, with AI Study Gate, translated subtitles, dubbing, sponsor skipping, and a small window that plays over your notes and in the background
+          - **Built-in file explorer**, every open-slum.org library in Pull from Web, an in-app camera on Open Camera's capture path, and Study Tube gated on an NVIDIA API key
+          - **NVIDIA AI Assistant** with a searchable model picker, stand-ins for models your account cannot use, offline KaTeX v0.19.1, PDF Importer, and split-screen \`+\` picker
+
+          $INSTALL_NOTE" 2>&1 | tee publish_all.log || {
+            echo "::error::publish-all: $(tail -n 20 publish_all.log | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"
+            exit 1
+          }

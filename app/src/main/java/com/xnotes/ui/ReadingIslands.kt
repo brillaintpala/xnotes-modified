@@ -301,7 +301,10 @@ private fun HomeIsland(editor: Editor, chrome: ReadingChrome, onHome: () -> Unit
         Island(modifier) {
             ToolbarIcon(XnotesIcons.prev, stringResource(R.string.toolbar_home), onClick = onHome)
             ToolbarIcon(XnotesIcons.sidebar, stringResource(R.string.side_panel), active = editor.sidebarVisible, shortcut = Keys.SIDEBAR) { editor.toggleSidebar() }
-            ToolbarIcon(XnotesIcons.search, stringResource(R.string.search), active = editor.searchOpen, shortcut = Keys.SEARCH) { editor.toggleSearch() }
+            val compactLayout = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 600
+            ToolbarIcon(XnotesIcons.search, stringResource(R.string.search), active = editor.searchOpen || editor.findBarOpen, shortcut = Keys.SEARCH) {
+                if (compactLayout) editor.toggleFindBar() else editor.toggleSearch()
+            }
             AudioPlayback.session?.takeIf { it.owner === editor }?.let { session -> PlaybackChip(session) { chrome.playerOpen = it } }
         }
     }

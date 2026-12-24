@@ -1,43 +1,36 @@
 package com.xnotes.platform
 
-import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.widget.Toast
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * Reliable image clipboard bridge:
- * - Stores copied images in-memory for instant pasting into Ask AI prompts
- * - Also checks Android's system ClipboardManager for image URIs copied from other apps
+ * Image clipboard for Ask AI. A crop copied here goes on Android's own clipboard, so it also pastes
+ * into notes and other apps, and pasting takes whatever image was copied last, wherever that was.
  */
 object ImageClipboard {
+    private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** The last crop copied here: what pastes when the system clipboard holds no image. */
     @Volatile
-    private var cachedBitmap: Bitmap? = null
+    private var last: Bitmap? = null
 
-    fun copy(context: Context, bitmap: Bitmap) {
-        cachedBitmap = bitmap.copy(Bitmap.Config.ARGB_8888, false)
-        Toast.makeText(context, "Image copied — tap Paste Image in AI chat", Toast.LENGTH_SHORT).show()
+    fun copy(context: Context, bitmap: Bitmap, done: String = "Image copied — tap Paste Image in AI chat") {
+        last = bitmap
+        val app = context.applicationContext
+        io.launch { SystemClipboard.putImage(app, bitmap, "Notepad AI") }
+        Toast.makeText(context, done, Toast.LENGTH_SHORT).show()
     }
 
-    fun hasImage(context: Context): Boolean {
-        if (cachedBitmap != null) return true
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
-        val clip = cm.primaryClip ?: return false
-        if (clip.itemCount <= 0) return false
-        val uri = clip.getItemAt(0)?.uri ?: return false
-        val mime = context.contentResolver.getType(uri).orEmpty()
-        return mime.startsWith("image/")
-    }
-
-    fun paste(context: Context): Bitmap? {
-        cachedBitmap?.let { return it }
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
-        val clip = cm.primaryClip ?: return null
-        if (clip.itemCount <= 0) return null
-        val uri = clip.getItemAt(0)?.uri ?: return null
-        return runCatching {
-            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-        }.getOrNull()
+    suspend fun paste(context: Context): Bitmap? {
+        val bytes = withContext(Dispatchers.IO) {
+            if (SystemClipboard.hasImage(context)) SystemClipboard.imageBytes(context) else null
+        }
+        return bytes?.let { AiImages.load(context, it) } ?: last
     }
 }

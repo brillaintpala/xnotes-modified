@@ -17,6 +17,7 @@ import com.xnotes.platform.AudioFiles
 import com.xnotes.platform.AudioRecorder
 import com.xnotes.platform.AudioRemux
 import com.xnotes.platform.RecordingService
+import com.xnotes.tube.TubePlayer
 import java.io.File
 import java.util.concurrent.Executors
 import kotlin.math.sqrt
@@ -139,6 +140,7 @@ object AudioRecording {
         if (session != null) return false
         val ctx = app ?: return false
         AudioPlayback.close()
+        TubePlayer.pause()
         dropDiscarded()
         val now = System.currentTimeMillis()
         val file = File(dir(ctx), "rec-$now.aac")
@@ -173,6 +175,7 @@ object AudioRecording {
     fun resume() {
         val s = session ?: return
         if (!s.paused) return
+        TubePlayer.pause()
         val r = recorder ?: AudioRecorder(app ?: return, s.file).also { recorder = it }
         if (!r.resume()) {
             s.owner.recordingMessage(app?.getString(R.string.err_record_failed) ?: return)

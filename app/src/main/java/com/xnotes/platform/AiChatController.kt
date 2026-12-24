@@ -32,10 +32,21 @@ data class AiChatUiState(
     val statusText: String = "",
     val processSteps: List<String> = emptyList(),
     val lastSearchProvider: String? = null,
+    /** Why the last question was answered without the web although search was on. */
+    val searchNote: String? = null,
     val errorText: String? = null,
     val queue: List<QueuedPrompt> = emptyList(),
-    val generatedImages: List<Pair<String, Bitmap>> = emptyList(),
+    /** The pictures drawn in this chat, each with its prompt, by the place of the answer it came with. */
+    val generatedImages: Map<Int, Pair<String, Bitmap>> = emptyMap(),
 )
+
+/** What a question for a picture starts with, and the answer that comes with the picture. */
+private const val DRAW = "Generate image:"
+private const val DREW = "Generated image for:"
+
+/** Whether the question at [index] was for a picture: it says so, and no answer in words came of it. */
+internal fun asksForPicture(messages: List<AiMessage>, index: Int): Boolean =
+    messages[index].text.startsWith(DRAW) && messages.getOrNull(index + 1)?.let { it.isUser || it.text.startsWith(DREW) } != false
 
 /**
  * Process-scoped background AI controller so NVIDIA AI keeps streaming & answering
@@ -44,12 +55,37 @@ data class AiChatUiState(
  */
 object AiChatController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var activeJob: Job? = null
+
+    /** One answer under way, in the chat it was asked in. */
+    private class Run(val sessionId: String, val title: String) {
+        var job: Job? = null
+    }
+
+    /**
+     * The answer on screen. A run that is no longer this one has been left behind by a new chat or an
+     * edited question, and stops at its own pace: it must not write over what is shown by then.
+     */
+    @Volatile
+    private var active: Run? = null
     @Volatile
     private var lastHandledRequestId: String? = null
 
     private val _state = MutableStateFlow(AiChatUiState())
     val state: StateFlow<AiChatUiState> = _state.asStateFlow()
+
+    /** Applies [change] while this run is still the one on screen. Safe from any thread. */
+    private inline fun Run.update(crossinline change: (AiChatUiState) -> AiChatUiState) {
+        _state.update { cur -> if (active === this) change(cur) else cur }
+    }
+
+    private fun begin(): Run = _state.value.let { Run(it.sessionId, it.title) }.also { active = it }
+
+    /** Leaves the answer under way behind. What it wrote so far is kept in its own chat. */
+    private fun abandon() {
+        val run = active ?: return
+        active = null
+        run.job?.cancel()
+    }
 
     fun shouldHandleRequest(requestId: String?): Boolean {
         if (requestId.isNullOrBlank() || requestId == lastHandledRequestId) return false
@@ -62,14 +98,14 @@ object AiChatController {
     }
 
     fun newChat() {
-        activeJob?.cancel()
-        activeJob = null
+        abandon()
         _state.value = AiChatUiState()
     }
 
     fun loadSession(session: AiChatSession) {
-        activeJob?.cancel()
-        activeJob = null
+        // Picking the chat that is being answered goes back to it, rather than stopping the answer.
+        if (session.id == _state.value.sessionId && _state.value.isResponding) return
+        abandon()
         _state.value = AiChatUiState(
             sessionId = session.id,
             title = session.title,
@@ -79,8 +115,7 @@ object AiChatController {
 
     fun startFreshWithPrompt(context: Context, text: String, image: Bitmap? = null, title: String? = null) {
         init(context)
-        activeJob?.cancel()
-        activeJob = null
+        abandon()
         val sid = UUID.randomUUID().toString()
         val resolvedTitle = title ?: if (image != null) "Cropped Question" else text.take(60)
         val initial = listOf(AiMessage(isUser = true, text = text, hasImage = image != null))
@@ -92,7 +127,7 @@ object AiChatController {
             messageImages = imgs,
         )
         persistCurrent(context.applicationContext)
-        runStream(context.applicationContext, initial, image)
+        runStream(context.applicationContext, initial)
     }
 
     /**
@@ -108,16 +143,25 @@ object AiChatController {
             _state.update { it.copy(queue = it.queue + QueuedPrompt(text = clean, image = image)) }
             return
         }
+        runStream(context.applicationContext, addQuestion(context, clean, image, title = clean))
+    }
 
+    /** Puts a question at the end of the chat, which it gives its [title] if it is the first. The chat with it. */
+    private fun addQuestion(context: Context, text: String, image: Bitmap?, title: String): List<AiMessage> {
+        val cur = _state.value
         val isFirst = cur.messages.isEmpty()
-        val sid = if (isFirst) UUID.randomUUID().toString() else cur.sessionId
-        val title = if (isFirst) clean.take(60) else cur.title
-        val newIdx = cur.messages.size
-        val next = cur.messages + AiMessage(isUser = true, text = clean, hasImage = image != null)
-        val nextImgs = if (image != null) cur.messageImages + (newIdx to image) else cur.messageImages
-        _state.update { it.copy(sessionId = sid, title = title, messages = next, messageImages = nextImgs, errorText = null) }
+        val next = cur.messages + AiMessage(isUser = true, text = text, hasImage = image != null)
+        _state.update {
+            it.copy(
+                sessionId = if (isFirst) UUID.randomUUID().toString() else cur.sessionId,
+                title = if (isFirst) title.take(60) else cur.title,
+                messages = next,
+                messageImages = if (image != null) cur.messageImages + (cur.messages.size to image) else cur.messageImages,
+                errorText = null,
+            )
+        }
         persistCurrent(context.applicationContext)
-        runStream(context.applicationContext, next, image)
+        return next
     }
 
     fun removeFromQueue(id: String) {
@@ -130,19 +174,19 @@ object AiChatController {
         if (cur.isResponding || cur.messages.isEmpty()) return
         val trimmed = if (!cur.messages.last().isUser) cur.messages.dropLast(1) else cur.messages
         if (trimmed.isEmpty()) return
-        val preservedImage = cur.messageImages[trimmed.lastIndex]
-        _state.update { it.copy(messages = trimmed, errorText = null) }
-        runStream(context.applicationContext, trimmed, image = preservedImage)
+        val picture = asksForPicture(cur.messages, trimmed.lastIndex)
+        _state.update { it.copy(messages = trimmed, generatedImages = it.generatedImages - trimmed.size, errorText = null) }
+        if (picture) runDrawing(context.applicationContext, trimmed) else runStream(context.applicationContext, trimmed)
     }
 
     fun editAndResubmit(context: Context, userMessageIndex: Int, newText: String) {
         init(context)
         val clean = newText.trim()
         if (clean.isEmpty()) return
-        activeJob?.cancel()
-        activeJob = null
         val cur = _state.value
         if (userMessageIndex !in cur.messages.indices || !cur.messages[userMessageIndex].isUser) return
+        val picture = asksForPicture(cur.messages, userMessageIndex) && clean.startsWith(DRAW) && clean != DRAW
+        abandon()
         val preservedImage = cur.messageImages[userMessageIndex]
         val keptImgs = cur.messageImages.filterKeys { it <= userMessageIndex }
         val kept = cur.messages.take(userMessageIndex) + cur.messages[userMessageIndex].copy(
@@ -153,61 +197,92 @@ object AiChatController {
             it.copy(
                 messages = kept,
                 messageImages = keptImgs,
+                generatedImages = it.generatedImages.filterKeys { at -> at < userMessageIndex },
                 errorText = null,
                 thinkingContent = "",
                 answerContent = "",
             )
         }
         persistCurrent(context.applicationContext)
-        runStream(context.applicationContext, kept, image = preservedImage)
+        if (picture) runDrawing(context.applicationContext, kept) else runStream(context.applicationContext, kept)
     }
 
     fun stopGenerating() {
-        activeJob?.cancel()
+        active?.job?.cancel()
     }
 
+    /** Draws [prompt] with the image model, as a question in the chat and its answer. */
     fun generateImage(context: Context, prompt: String) {
         init(context)
         val clean = prompt.trim()
         if (clean.isEmpty() || _state.value.isResponding) return
-        val ctx = context.applicationContext
-        activeJob?.cancel()
-        _state.update { it.copy(isResponding = true, errorText = null, statusText = "Generating image...") }
-        activeJob = scope.launch {
+        runDrawing(context.applicationContext, addQuestion(context, "$DRAW $clean", null, title = clean))
+    }
+
+    /** Answers the last question of [history], which asks for a picture. */
+    private fun runDrawing(ctx: Context, history: List<AiMessage>) {
+        val prompt = history.last().text.removePrefix(DRAW).trim()
+        val run = begin()
+        _state.update {
+            it.copy(
+                isResponding = true,
+                phase = AiRequestPhase.SENDING,
+                thinkingContent = "",
+                answerContent = "",
+                statusText = "Generating image...",
+                processSteps = emptyList(),
+                searchNote = null,
+                errorText = null,
+            )
+        }
+        run.job = scope.launch {
             try {
-                val bmp = NvidiaAiClient.generateImage(ctx, clean) { st ->
-                    _state.update { it.copy(statusText = st) }
-                }
-                _state.update { cur ->
-                    val next = cur.messages +
-                        AiMessage(isUser = true, text = "Generate image: $clean") +
-                        AiMessage(isUser = false, text = "Generated image for: **$clean**")
-                    cur.copy(
-                        messages = next,
-                        generatedImages = cur.generatedImages + (clean to bmp),
+                val picture = NvidiaAiClient.generateImage(ctx, prompt) { st -> run.update { it.copy(statusText = st) } }
+                run.update {
+                    it.copy(
+                        messages = history + AiMessage(
+                            isUser = false,
+                            text = "$DREW **$prompt**" + (picture.note?.let { note -> "\n\n*($note)*" } ?: ""),
+                        ),
+                        generatedImages = it.generatedImages + (history.size to (prompt to picture.bitmap)),
+                        phase = AiRequestPhase.COMPLETED,
                     )
                 }
-                persistCurrent(ctx)
-            } catch (_: CancellationException) {
-                // Stopped by user
+                if (active === run) persistCurrent(ctx)
+            } catch (e: CancellationException) {
+                run.update { it.copy(phase = AiRequestPhase.CANCELLED) }
+                throw e
             } catch (e: Exception) {
-                _state.update { it.copy(errorText = e.message ?: "Image generation failed.") }
+                run.update { it.copy(phase = AiRequestPhase.ERROR, errorText = why(e)) }
             } finally {
-                _state.update { it.copy(isResponding = false, statusText = "") }
-                activeJob = null
-                drainQueue(ctx)
+                finish(run, ctx)
             }
         }
     }
 
-    private fun runStream(ctx: Context, history: List<AiMessage>, image: Bitmap?) {
-        activeJob?.cancel()
-        fun pushStep(step: String) {
-            _state.update { cur ->
-                val steps = if (cur.processSteps.lastOrNull() == step) cur.processSteps else cur.processSteps + step
-                cur.copy(statusText = step, processSteps = steps.takeLast(6))
-            }
+    /** What to tell someone whose question failed with [e]. */
+    private fun why(e: Exception): String = when (e) {
+        is java.net.UnknownHostException, is java.net.ConnectException -> "Could not reach NVIDIA. Check your internet connection."
+        is java.net.SocketTimeoutException -> "NVIDIA took too long to answer. Try again, or pick a faster model."
+        is java.net.SocketException, is java.net.ProtocolException, is java.io.EOFException -> "The connection to NVIDIA broke off. Try again."
+        else -> e.message ?: "Request failed."
+    }
+
+    /** Closes [run] and goes on to what was queued behind it, unless it was left behind already. */
+    private fun finish(run: Run, ctx: Context) {
+        if (active !== run) return
+        _state.update { it.copy(isResponding = false, statusText = "") }
+        active = null
+        drainQueue(ctx)
+    }
+
+    private fun runStream(ctx: Context, history: List<AiMessage>) {
+        val run = begin()
+        fun pushStep(step: String) = run.update { cur ->
+            val steps = if (cur.processSteps.lastOrNull() == step) cur.processSteps else cur.processSteps + step
+            cur.copy(statusText = step, processSteps = steps.takeLast(6))
         }
+        val images = _state.value.messageImages
         _state.update {
             it.copy(
                 isResponding = true,
@@ -216,58 +291,67 @@ object AiChatController {
                 answerContent = "",
                 statusText = AiRequestPhase.SENDING.label,
                 processSteps = listOf(AiRequestPhase.SENDING.label),
+                searchNote = null,
                 errorText = null,
             )
         }
-        activeJob = scope.launch {
+        run.job = scope.launch {
             var lastUiEmitMs = 0L
+            // The run's own copy of what has arrived, for when it is stopped or left behind.
+            var thinking = ""
+            var answer = ""
+            fun due(): Boolean {
+                val now = System.currentTimeMillis()
+                return (now - lastUiEmitMs >= UI_EMIT_MS).also { if (it) lastUiEmitMs = now }
+            }
+            // The chat with what there is of the answer, and [ending] to say why there is no more; null if there is nothing.
+            fun cutShort(ending: String): List<AiMessage>? {
+                val written = answer.trim()
+                return if (written.isEmpty()) null
+                else history + AiMessage(isUser = false, text = "$written\n\n*($ending)*", thinking = thinking.trim())
+            }
             try {
                 // Optional grounded Web Search (Tavily first -> SearXNG fallback)
                 var searchContext: String? = null
+                var sources = ""
                 val latestUserQuery = history.lastOrNull { it.isUser }?.text.orEmpty()
                 if (WebSearchClient.isEnabled(ctx) && latestUserQuery.isNotBlank()) {
-                    val searchRes = WebSearchClient.search(ctx, latestUserQuery) { st ->
-                        pushStep(st)
-                    }
+                    val searchRes = WebSearchClient.search(ctx, latestUserQuery) { st -> pushStep(st) }
                     if (searchRes.hits.isNotEmpty()) {
                         searchContext = WebSearchClient.formatForPrompt(searchRes)
-                        _state.update { it.copy(lastSearchProvider = searchRes.provider) }
-                    } else if (!searchRes.note.isNullOrBlank()) {
-                        pushStep(searchRes.note)
+                        sources = WebSearchClient.formatSources(searchRes.hits)
+                        run.update { it.copy(lastSearchProvider = searchRes.provider) }
+                    } else {
+                        val why = searchRes.note?.takeIf { it.isNotBlank() } ?: "no results"
+                        pushStep("Web search failed: $why")
+                        run.update { it.copy(searchNote = "Answered without the web: $why.") }
                     }
                 }
 
                 val res = NvidiaAiClient.streamChat(
                     context = ctx,
                     history = history,
-                    image = image,
+                    images = images,
                     extraSystemContext = searchContext,
-                    onPhase = { ph ->
-                        _state.update { cur ->
-                            val steps = if (cur.processSteps.lastOrNull() == ph.label) cur.processSteps else cur.processSteps + ph.label
-                            cur.copy(phase = ph, statusText = ph.label, processSteps = steps.takeLast(6))
-                        }
-                    },
+                    onPhase = { ph -> run.update { it.copy(phase = ph) }; pushStep(ph.label) },
                     onThinkingDelta = { t ->
-                        val now = System.currentTimeMillis()
-                        if (now - lastUiEmitMs >= 60L) {
-                            lastUiEmitMs = now
-                            _state.update { it.copy(thinkingContent = t) }
+                        if (due()) {
+                            thinking = t.toString()
+                            run.update { it.copy(thinkingContent = thinking) }
                         }
                     },
                     onAnswerDelta = { a ->
-                        val now = System.currentTimeMillis()
-                        if (now - lastUiEmitMs >= 60L) {
-                            lastUiEmitMs = now
-                            _state.update { it.copy(answerContent = a) }
+                        if (due()) {
+                            answer = a.toString()
+                            run.update { it.copy(answerContent = answer) }
                         }
                     },
                 )
-                _state.update {
+                run.update {
                     it.copy(
                         messages = history + AiMessage(
                             isUser = false,
-                            text = res.answer,
+                            text = res.answer + sources,
                             thinking = res.thinking,
                             thinkingSeconds = res.thinkingSeconds,
                         ),
@@ -276,40 +360,45 @@ object AiChatController {
                         phase = AiRequestPhase.COMPLETED,
                     )
                 }
-                persistCurrent(ctx)
-            } catch (_: CancellationException) {
-                val partialAns = _state.value.answerContent.trim()
-                val partialThink = _state.value.thinkingContent.trim()
-                _state.update { cur ->
-                    val updated = if (partialAns.isNotEmpty()) {
-                        history + AiMessage(isUser = false, text = "$partialAns\n\n*(Cancelled)*", thinking = partialThink)
-                    } else {
-                        cur.messages
-                    }
+                if (active === run) persistCurrent(ctx)
+            } catch (e: CancellationException) {
+                val kept = cutShort("Cancelled")
+                run.update { cur ->
                     cur.copy(
-                        messages = updated,
+                        messages = kept ?: cur.messages,
                         thinkingContent = "",
                         answerContent = "",
                         phase = AiRequestPhase.CANCELLED,
                     )
                 }
-                persistCurrent(ctx)
+                if (active === run) persistCurrent(ctx)
+                else if (kept != null && _state.value.sessionId != run.sessionId) {
+                    AiChatStore.saveSession(ctx, AiChatSession(id = run.sessionId, title = run.title.take(80), messages = kept))
+                }
+                throw e
             } catch (e: Exception) {
-                _state.update {
+                val kept = cutShort("Cut off")
+                val whyText = why(e)
+                run.update {
                     it.copy(
+                        messages = kept ?: it.messages,
                         thinkingContent = "",
                         answerContent = "",
+                        // The status line must not stay frozen on "Connecting..." once the request is dead.
+                        statusText = whyText,
                         phase = if (it.phase == AiRequestPhase.RATE_LIMITED) AiRequestPhase.RATE_LIMITED else AiRequestPhase.ERROR,
-                        errorText = e.message ?: "Request failed.",
+                        errorText = whyText,
                     )
                 }
+                if (kept != null && active === run) persistCurrent(ctx)
             } finally {
-                _state.update { it.copy(isResponding = false, statusText = "") }
-                activeJob = null
-                drainQueue(ctx)
+                finish(run, ctx)
             }
         }
     }
+
+    /** How often a streaming answer is redrawn: every token would redraw the whole message each time. */
+    private const val UI_EMIT_MS = 60L
 
     private fun drainQueue(ctx: Context) {
         val cur = _state.value
@@ -317,9 +406,10 @@ object AiChatController {
         val nextItem = cur.queue.first()
         val remaining = cur.queue.drop(1)
         val nextMsgs = cur.messages + AiMessage(isUser = true, text = nextItem.text, hasImage = nextItem.image != null)
-        _state.update { it.copy(queue = remaining, messages = nextMsgs, errorText = null) }
+        val nextImgs = if (nextItem.image != null) cur.messageImages + (nextMsgs.lastIndex to nextItem.image) else cur.messageImages
+        _state.update { it.copy(queue = remaining, messages = nextMsgs, messageImages = nextImgs, errorText = null) }
         persistCurrent(ctx)
-        runStream(ctx, nextMsgs, nextItem.image)
+        runStream(ctx, nextMsgs)
     }
 
     private fun persistCurrent(ctx: Context) {

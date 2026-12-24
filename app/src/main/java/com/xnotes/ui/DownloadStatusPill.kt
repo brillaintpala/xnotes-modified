@@ -30,7 +30,8 @@ import com.xnotes.ui.theme.toComposeColor
 
 /**
  * Compact top-right pill showing live parallel background download progress,
- * or "Done" once all downloads complete. Tapping opens the Downloads manager.
+ * or "Done" once all downloads complete, until they have been imported or cleared.
+ * Tapping opens the Downloads manager.
  */
 @Composable
 internal fun DownloadStatusPill(
@@ -38,10 +39,10 @@ internal fun DownloadStatusPill(
     modifier: Modifier = Modifier,
 ) {
     val items by BackgroundDownloadManager.items.collectAsState()
-    if (items.isEmpty()) return
-
     val active = items.filter { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING }
-    val done = items.filter { it.status == DownloadStatus.DONE }
+    val done = items.filter { it.status == DownloadStatus.DONE && !it.imported }
+    if (active.isEmpty() && done.isEmpty()) return
+
     val palette = LocalPalette.current
     val accent = palette.accent.toComposeColor()
     val shape = RoundedCornerShape(16.dp)

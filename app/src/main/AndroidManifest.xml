@@ -10,29 +10,47 @@
          Android 13 and later also ask whether that service may show its notification. -->
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The in-app camera previews and shoots without leaving the app; without it, the photo
+         button falls back to the device's camera app (which needs no permission from us). -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- The built-in file explorer browses shared storage: all of it on Android 11+, a runtime
+         permission on Android 9-10 (requestLegacyExternalStorage makes it stick there). -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Photos come from the camera app, which needs no permission here. Declaring CAMERA would take
+         that away: Android then refuses to open the camera app until the user has granted it. -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- Drawing a PDF's pages again once its note is closed goes on after xnotes leaves the screen. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- A Study Tube lecture goes on with the screen off. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- The apps that act on selected text ("Translate", "Search"), listed in a PDF text
-         selection's menu; Android 11 and later hide them from apps that do not ask. -->
+         selection's menu, and the voices Study Tube dubs with; Android 11 and later hide them
+         from apps that do not ask. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT" />
             <data android:mimeType="text/plain" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
     </queries>
 
     <!-- Left to right in every locale: the chrome places menus and overlays by screen coordinates. -->
     <application
         android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:requestLegacyExternalStorage="true"
         android:largeHeap="true"
         android:supportsRtl="false"
         android:theme="@style/Theme.Xnotes">
@@ -44,6 +62,11 @@
             android:hardwareAccelerated="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode"
             android:windowSoftInputMode="adjustResize">
+            <!-- A Study Tube video over the whole screen turns it to landscape. Android 16 ignores that
+                 on tablets unless it is asked not to. -->
+            <property
+                android:name="android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY"
+                android:value="true" />
             <!-- "Open with" a PDF from a file manager: import it into a new note. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -202,6 +225,11 @@
             android:name=".platform.PdfExportService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".tube.TubeService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <service
             android:name=".platform.DownloadService"

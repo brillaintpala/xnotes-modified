@@ -106,6 +106,13 @@ fun KaTeXMathView(
                 )
             }
         },
+        // Kept for the next message that scrolls in, which [update] then has it show: making one takes far longer.
+        onReset = {},
+        // A web view holds a renderer until it is told to let go, and an answer can have a dozen of them.
+        onRelease = { webView ->
+            webView.stopLoading()
+            webView.destroy()
+        },
         modifier = modifier
             .fillMaxWidth()
             .wrapContentHeight(),

@@ -200,8 +200,8 @@ class TrashItem(val wrapperDocId: String, val entry: BrowseEntry, val path: List
 /** A document from Recent as the explorer shows it: the file now, when it was opened and the folder it sits in. */
 class RecentEntry(val entry: BrowseEntry, val opened: Long, val where: String?)
 
-/** A picked PDF awaiting a name before it's imported into the explorer's current folder. */
-data class PendingImport(val defaultName: String, val uri: String, val markdown: Boolean = false)
+/** A picked PDF awaiting a name before it's imported into the explorer's current folder; [downloadId] is the download it came from, if any. */
+data class PendingImport(val defaultName: String, val uri: String, val markdown: Boolean = false, val downloadId: String? = null)
 
 /** How far a multi-file PDF import has got; drives the count in the import dialog. */
 data class ImportProgress(val done: Int, val total: Int)
@@ -3712,6 +3712,28 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         }
     }
 
+    // --- the find bar floating over the document (the phone's search-in-document) ---
+
+    /** Whether the find bar is up over the note. */
+    var findBarOpen by mutableStateOf(false)
+        private set
+
+    /** Opens the find bar with its field focused; the same search the side panel runs is behind it. */
+    fun openFindBar() {
+        findBarOpen = true
+        searchFocusTick++
+        openSearchSession()
+    }
+
+    fun closeFindBar() {
+        findBarOpen = false
+        if (!searchOpen) closeSearchSession()
+    }
+
+    fun toggleFindBar() {
+        if (findBarOpen) closeFindBar() else openFindBar()
+    }
+
     // --- search (the side panel's Search tab) ---
 
     var searchQuery by mutableStateOf("")
@@ -3784,6 +3806,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         searchResults = null
         searchCurrent = null
         searchKeep = null
+        findBarOpen = false
         searchTints.show(null, null)
     }
 
@@ -5414,11 +5437,10 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
     suspend fun commitImport(treeUri: String, parentDocId: String, rawName: String, asPdf: Boolean = false): String? {
         val pending = pendingImport ?: return null
         importCancelled.set(false)
+        lastImportError = null
         val uri = if (pending.markdown) {
-            lastImportError = null
             readMarkdown(pending.uri)?.let { createMarkdownNoteFile(treeUri, parentDocId, rawName, it) }
         } else if (asPdf && isUnderTree(pending.uri, treeUri)) {
-            lastImportError = null
             pending.uri // already a PDF in the folder: there is nothing to copy
         } else {
             val staged = runCatching {
@@ -5466,6 +5488,7 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
         val items = pendingImports
         if (items.isEmpty() || importing) return 0 // a second tap while the first lot is landing
         importCancelled.set(false)
+        lastImportError = null
         importing = true
         importProgress = ImportProgress(0, items.size)
         return try {
@@ -5484,7 +5507,10 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
                             try {
                                 val made = if (asPdf) createPdfCopy(treeUri, parentDocId, item.defaultName, staged)
                                 else pick.make { createPdfNoteFile(treeUri, parentDocId, item.defaultName, staged, it) }
-                                if (made != null) done++
+                                if (made != null) {
+                                    done++
+                                    item.downloadId?.let { com.xnotes.platform.BackgroundDownloadManager.markImported(appContext, it) }
+                                }
                             } finally {
                                 staged.delete()
                             }
@@ -5506,6 +5532,9 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
 
     /** Aborts an in-flight import (the dialog's Cancel) so its stream-copy stops at the next buffer. */
     fun cancelImportInProgress() { importCancelled.set(true) }
+
+    /** Whether the last import ended because the user stopped it, which is no failure to report. */
+    val importStopped: Boolean get() = importCancelled.get()
 
     /**
      * Convert the stored file at [uri] in place: a note into an xnotes PDF, or a PDF into a note.
@@ -8963,6 +8992,9 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
     /** A text field in the side panel has the keyboard: typing and its editing keys are its own. */
     var panelFieldFocused = false
 
+    /** True while anything in the window holds the focus; the screen sets it, and a pane takes the keys back when it goes. */
+    var focusHeld by mutableStateOf(true)
+
     fun handleKeyDown(e: android.view.KeyEvent): Boolean {
         // A canvas is on top: it owns the keyboard, and understands only its own shortcuts.
         if (canvasOpen) return infinite.handleKeyDown(e)
@@ -9028,13 +9060,14 @@ class Editor(context: Context, val pane: Pane = Pane.PRIMARY) : ToolPopupHost, S
 
     /**
      * The volume keys, when Preferences make them turn pages: up for the previous page, down for
-     * the next, one page a press. They keep the volume while a recording plays or no note is up.
+     * the next, one page a press. They keep the volume while a recording or a Study Tube video plays
+     * or no note is up.
      */
     fun onVolumeKey(e: android.view.KeyEvent): Boolean {
         val up = e.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP
         if (!up && e.keyCode != android.view.KeyEvent.KEYCODE_VOLUME_DOWN) return false
         if (!settings.prefs.volumeKeysTurnPages || !noteOpen || canvasOpen) return false
-        if (AudioPlayback.session?.playing == true) return false
+        if (AudioPlayback.session?.playing == true || com.xnotes.tube.TubePlayer.playing) return false
         if (e.action == android.view.KeyEvent.ACTION_DOWN && e.repeatCount == 0) {
             if (up) prevPage() else nextPage()
         }

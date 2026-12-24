@@ -84,4 +84,77 @@ class AiRichMessageTest {
         val para = blocks.filterIsInstance<RichBlock.Paragraph>().single()
         assertEquals("Hello, this is a normal note without math.", para.text)
     }
+
+    @Test
+    fun textAfterAFormula_isKept() {
+        val blocks = parseRichBlocks("${'$'}${'$'} x = 2 ${'$'}${'$'} so the answer is 2.\n\n\\[ a\nb \\] done")
+        assertEquals(
+            listOf(
+                RichBlock.MathBlock("x = 2"),
+                RichBlock.Paragraph("so the answer is 2."),
+                RichBlock.MathBlock("a\nb"),
+                RichBlock.Paragraph("done"),
+            ),
+            blocks,
+        )
+    }
+
+    @Test
+    fun codeBlock_keepsItsBlankLines() {
+        val code = parseRichBlocks("```py\n\nx = 1\n\ny = 2\n```").single() as RichBlock.CodeBlock
+        assertEquals("\nx = 1\n\ny = 2", code.code)
+    }
+
+    @Test
+    fun deepHeadings_areHeadings() {
+        assertEquals(RichBlock.Heading(4, "Step 1"), parseRichBlocks("#### Step 1").single())
+        assertEquals(RichBlock.Paragraph("#hashtag"), parseRichBlocks("#hashtag").single())
+    }
+
+    @Test
+    fun latexCommands_areReadWhole() {
+        // Each of these starts with a shorter command: \right, \subset, \cdot, \in, \le.
+        assertEquals("A → B", latexToUnicode("""A \rightarrow B"""))
+        assertEquals("A ⊆ B", latexToUnicode("""A \subseteq B"""))
+        assertEquals("1 + ⋯ + n", latexToUnicode("""1 + \cdots + n"""))
+        assertEquals("∫ x ∞", latexToUnicode("""\int x \infty"""))
+        assertEquals("a ← b", latexToUnicode("""a \leftarrow b"""))
+        assertEquals("α, β, η, θ", latexToUnicode("""\alpha, \beta, \eta, \theta"""))
+        assertEquals("sinh x", latexToUnicode("""\sinh x"""))
+    }
+
+    @Test
+    fun latexFractionsRootsAndPowers_nest() {
+        assertEquals("(1) / (√(2))", latexToUnicode("""\frac{1}{\sqrt{2}}"""))
+        assertEquals("((a) / (b)) / (c)", latexToUnicode("""\dfrac{\frac{a}{b}}{c}"""))
+        assertEquals("x² + y₁ = 10⁻³", latexToUnicode("""x^2 + y_1 = 10^{-3}"""))
+        assertEquals("(x²) / (2)", latexToUnicode("""\frac{x^{2}}{2}"""))
+        assertEquals("90°", latexToUnicode("""90^\circ"""))
+        assertEquals("90°", latexToUnicode("""90^{\circ}"""))
+        assertEquals("42", latexToUnicode("""\boxed{42}"""))
+        assertEquals("(x + 1)", latexToUnicode("""\left( x + 1 \right)""").replace("( ", "(").replace(" )", ")"))
+        assertEquals("³√(8) = 2", latexToUnicode("""\sqrt[3]{8} = 2"""))
+    }
+
+    @Test
+    fun unknownLatex_isLeftAsWritten() {
+        assertEquals("""\foo x""", latexToUnicode("""\foo x"""))
+    }
+
+    private fun inline(text: String) = formatInline(text, androidx.compose.ui.graphics.Color.Red).text
+
+    @Test
+    fun inlineMarks_becomeStylesAndNotStrayStars() {
+        assertEquals("a bold and slanted word", inline("a **bold** and *slanted* word"))
+        assertEquals("3 * 4 * 5 = 60", inline("3 * 4 * 5 = 60"))
+        assertEquals("2*3 and 4*5", inline("2*3 and 4*5"))
+        assertEquals("• first\n• second", inline("- first\n* second"))
+        assertEquals("a - b", inline("a - b"))
+    }
+
+    @Test
+    fun prices_areNotMaths() {
+        assertEquals("It costs ${'$'}5 and ${'$'}10 today", inline("It costs ${'$'}5 and ${'$'}10 today"))
+        assertEquals("so x² here", inline("so ${'$'}x^2${'$'} here"))
+    }
 }

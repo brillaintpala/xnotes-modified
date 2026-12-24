@@ -25,8 +25,8 @@ android {
         applicationId = "com.zui.notes"
         minSdk = 26
         targetSdk = 36
-        versionCode = 78
-        versionName = "0.9.17"
+        versionCode = 91
+        versionName = "0.9.30"
         val allAbis = project.findProperty("allAbis")?.toString()?.toBoolean() == true
         ndk {
             abiFilters += if (allAbis) {
@@ -54,6 +54,10 @@ android {
             // The tree-sitter parser tables gzip ~6x: compressed packaging keeps the
             // APK at ~12MB instead of ~30MB, at the cost of extract-on-install.
             useLegacyPackaging = true
+        }
+        resources {
+            // Notes jsoup leaves in its jar.
+            excludes += setOf("META-INF/README.md", "META-INF/CHANGES", "META-INF/COPYRIGHT")
         }
     }
 
@@ -92,6 +96,8 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        // NewPipe Extractor calls parts of Java that Android only has from version 13 on.
+        isCoreLibraryDesugaringEnabled = true
     }
 
     buildFeatures {
@@ -113,6 +119,8 @@ kotlin {
 // Keep ART baseline profiles enabled for faster cold startup and smoother Compose scrolling.
 
 dependencies {
+    coreLibraryDesugaring(libs.desugar.jdk.libs)
+
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
@@ -131,6 +139,10 @@ dependencies {
     implementation(libs.latex.parser)
     implementation(libs.latex.renderer)
     implementation(libs.bundles.commonmark)
+    implementation(libs.bundles.media3)
+    implementation(libs.newpipe.extractor)
+    // FFmpeg itself, for joining a video's picture and sound into one MP4 when it is downloaded.
+    implementation(libs.ffmpeg.kit.min)
     debugImplementation(libs.androidx.ui.tooling)
 
     testImplementation(libs.junit)

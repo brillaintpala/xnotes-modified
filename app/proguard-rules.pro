@@ -26,3 +26,21 @@
 # --- PDFium JNI ---------------------------------------------------------------------------------
 # pdf_jni.cpp reads CancelToken.isCancelled by name while a render runs.
 -keepclassmembers class com.xnotes.platform.CancelToken { boolean isCancelled; }
+
+# --- NewPipe Extractor (Study Tube) -------------------------------------------------------------
+# What NewPipe itself keeps for it. The patterns for "3 years ago" are looked up by name, and Rhino,
+# which runs the scripts in YouTube's player, reaches its own classes by reflection and refers to
+# desktop Java it does without here. Protobuf reads its messages' fields by name.
+-keep class org.schabi.newpipe.extractor.timeago.patterns.** { *; }
+-keep class org.mozilla.javascript.** { *; }
+-keep class org.mozilla.classfile.ClassFileWriter
+-keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite { <fields>; }
+-dontwarn org.mozilla.javascript.JavaToJSONConverters
+-dontwarn org.mozilla.javascript.tools.**
+-dontwarn jdk.dynalink.**
+-dontwarn java.beans.**
+# NewPipe ships these with their names intact, and that is the only way they have been tried.
+-keepnames class org.schabi.newpipe.extractor.** { *; }
+-keepnames class org.jsoup.** { *; }
+-keepnames class com.grack.nanojson.** { *; }
+-keepnames class com.google.protobuf.** { *; }
