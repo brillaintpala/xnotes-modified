@@ -221,7 +221,7 @@ object NvidiaAiClient {
         class Trouble(val why: String) : Probe
     }
 
-    private fun probe(apiKey: String, model: String): Probe = runCatching {
+    private suspend fun probe(apiKey: String, model: String): Probe = runCatching {
         val payload = JSONObject()
             .put("model", model)
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "hi")))

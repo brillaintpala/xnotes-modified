@@ -342,7 +342,7 @@ internal fun StudyTubeTab(covered: Boolean) {
                     color = dimColor,
                     fontSize = 12.5.sp,
                 )
-                com.xnotes.tube.StudyTube.keyTroubleForPane?.let { why ->
+                StudyTube.keyTroubleForPane?.let { why ->
                     Spacer(Modifier.height(4.dp))
                     Text(why, color = dimColor.copy(alpha = 0.8f), fontSize = 12.sp)
                 }
